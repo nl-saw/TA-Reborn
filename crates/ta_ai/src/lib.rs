@@ -568,6 +568,30 @@ impl Params {
     }
 }
 
+/// `TA_MOHO_AGGRO=1` (read once, at first use): mine mohos more eagerly — a higher
+/// extractor-upgrade cap, lower income and stock gates before an advanced constructor mines,
+/// and a preference for the richest extractors. Unset (the default) leaves the AI unchanged.
+pub(crate) fn moho_aggro() -> bool {
+    static AGGRO: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *AGGRO.get_or_init(|| {
+        std::env::var("TA_MOHO_AGGRO")
+            .map(|v| {
+                let v = v.trim().to_ascii_lowercase();
+                v == "1" || v == "true" || v == "yes" || v == "on"
+            })
+            .unwrap_or(false)
+    })
+}
+
+impl SkirmishAi {
+    /// `TA_MOHO_AGGRO` takes effect only on Easy: there the AI is economy-starved and the extra
+    /// extraction pays for itself (A/B: +27% end-game worth). Normal and Hard spend their metal
+    /// better than on mohos (worth ~-2%), so they keep the baseline economy.
+    pub(crate) fn moho_aggro_on(&self) -> bool {
+        moho_aggro() && self.difficulty == Difficulty::Easy
+    }
+}
+
 #[derive(Clone)]
 pub struct SkirmishAi {
     pub player: u8,

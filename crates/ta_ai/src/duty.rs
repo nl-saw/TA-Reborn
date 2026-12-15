@@ -531,11 +531,14 @@ impl SkirmishAi {
             Duty::Economy => {
                 let t2 = self.info[b.type_id].tech >= 2;
                 let free = self.deposit_in_reach(sim, s, b, plan);
-                if free && t2 && !(s.m_inc >= fx(ADVANCED_INCOME) || s.metal >= fx(ADVANCED_STOCK)) {
-                    IdleReason::WaitingForIncome(ADVANCED_INCOME)
-                } else if !free && t2 && s.m_inc < fx(UPGRADE_INCOME) && self.upgrade_in_reach(sim, s, b, plan) {
+                // (TA_MOHO_AGGRO: the gates an advanced constructor mines at are lower.)
+                let (adv_inc, adv_stock) = if self.moho_aggro_on() { (5, 800) } else { (ADVANCED_INCOME, ADVANCED_STOCK) };
+                let up_inc = if self.moho_aggro_on() { 6 } else { UPGRADE_INCOME };
+                if free && t2 && !(s.m_inc >= fx(adv_inc) || s.metal >= fx(adv_stock)) {
+                    IdleReason::WaitingForIncome(adv_inc)
+                } else if !free && t2 && s.m_inc < fx(up_inc) && self.upgrade_in_reach(sim, s, b, plan) {
                     // (Small extractors of ours it would replace, once the income can pay.)
-                    IdleReason::WaitingForIncome(UPGRADE_INCOME)
+                    IdleReason::WaitingForIncome(up_inc)
                 } else if !free {
                     IdleReason::NoDeposits
                 } else {
@@ -653,7 +656,10 @@ impl SkirmishAi {
         }
         // Free metal. (An advanced constructor's mines cost much: once the income can pay, two
         // at a time.)
-        let mines = !t2 || (s.m_inc >= fx(ADVANCED_INCOME) || s.metal >= fx(ADVANCED_STOCK)) && pend(plan, Role::Extractor) < 2;
+        // (TA_MOHO_AGGRO: mohos are mined at a lower income and stock, and more at once.)
+        let (adv_inc, adv_stock) = if self.moho_aggro_on() { (5, 800) } else { (ADVANCED_INCOME, ADVANCED_STOCK) };
+        let ext_pend = if self.moho_aggro_on() { 4 } else { 2 };
+        let mines = !t2 || (s.m_inc >= fx(adv_inc) || s.metal >= fx(adv_stock)) && pend(plan, Role::Extractor) < ext_pend;
         let far = Some(self.economy_far(s, b, plan));
         if mines && let Some(t) = self.extractor_task(sim, s, b, &all_opts, far, plan) {
             return Some(t);

@@ -716,13 +716,14 @@ impl SkirmishAi {
             }
         }
         // Metal piling up in storage: more extractors won't help (on a metal world the spots
-        // never run out); spend it instead.
+        // never run out); spend it instead. (TA_MOHO_AGGRO: a moho mine pays for itself even
+        // while metal is piling up, and more of them may go up at once.)
         let metal_rich = self.metal_avg > Fx::from_ratio(8, 10) && s.m_inc >= fx(20);
         if !t2 && !metal_rich {
             if let Some(t) = self.extractor_task(sim, s, b, &all_opts, home, plan) {
                 return Some(t);
             }
-        } else if t2 && !metal_rich && (s.m_inc >= fx(10) || s.metal >= fx(1500)) && pending(Role::Extractor) < 2 {
+        } else if t2 && (!metal_rich || self.moho_aggro_on()) && (s.m_inc >= fx(if self.moho_aggro_on() { 5 } else { 10 }) || s.metal >= fx(if self.moho_aggro_on() { 800 } else { 1500 })) && pending(Role::Extractor) < if self.moho_aggro_on() { 4 } else { 2 } {
             // Moho mines on free deposits, then in place of our small extractors.
             if let Some(t) = self.extractor_task(sim, s, b, &all_opts, home, plan) {
                 return Some(t);
@@ -938,7 +939,16 @@ impl SkirmishAi {
             opts.iter()
                 .copied()
                 .filter(|&o| self.info[o].role == Role::Extractor && self.info[o].land != water && !sim.types.get(o).needs_geo)
-                .max_by_key(|&o| (sim.types.get(o).extracts_metal.0.saturating_mul(self.weight(o)) / 100, Reverse(self.info[o].cost), Reverse(o)))
+                .max_by_key(|&o| {
+                    // (TA_MOHO_AGGRO: the richest extractor — a moho mine — leads on raw
+                    // extraction, whatever the profile's build weight says.)
+                    let ex = if self.moho_aggro_on() {
+                        sim.types.get(o).extracts_metal.0
+                    } else {
+                        sim.types.get(o).extracts_metal.0.saturating_mul(self.weight(o)) / 100
+                    };
+                    (ex, Reverse(self.info[o].cost), Reverse(o))
+                })
         };
         let exts = [best(false), best(true)];
         if exts == [None, None] {
@@ -1527,7 +1537,10 @@ impl SkirmishAi {
     /// can get there. `max_dist`: only deposits that near the base (a constructor on the economy
     /// duty works within its reach).
     pub(crate) fn upgrade_task(&mut self, sim: &Sim, s: &Survey, b: &Unit, opts: &[usize], max_dist: Option<i64>) -> Option<Task> {
-        if self.upgrades.len() >= self.p.upgrades || s.m_inc < fx(UPGRADE_INCOME) || self.energy_avg < Fx::from_ratio(3, 10) {
+        // (TA_MOHO_AGGRO: more extractor upgrades at once, at a lower income.)
+        let cap = self.p.upgrades + if self.moho_aggro_on() { 2 } else { 0 };
+        let up_income = if self.moho_aggro_on() { 6 } else { UPGRADE_INCOME };
+        if self.upgrades.len() >= cap || s.m_inc < fx(up_income) || self.energy_avg < Fx::from_ratio(3, 10) {
             return None;
         }
         let best_ext = self.best_upgrade(sim, opts)?;
