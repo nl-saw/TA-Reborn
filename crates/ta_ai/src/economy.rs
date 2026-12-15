@@ -938,7 +938,7 @@ impl SkirmishAi {
             opts.iter()
                 .copied()
                 .filter(|&o| self.info[o].role == Role::Extractor && self.info[o].land != water && !sim.types.get(o).needs_geo)
-                .max_by_key(|&o| (sim.types.get(o).extracts_metal.0 * self.weight(o) / 100, Reverse(self.info[o].cost), Reverse(o)))
+                .max_by_key(|&o| (sim.types.get(o).extracts_metal.0.saturating_mul(self.weight(o)) / 100, Reverse(self.info[o].cost), Reverse(o)))
         };
         let exts = [best(false), best(true)];
         if exts == [None, None] {
@@ -1180,14 +1180,14 @@ impl SkirmishAi {
                 let t = sim.types.get(o);
                 usable(o) && self.info[o].energy >= fx(300) && (s.metal * 3 >= t.cost_metal || s.m_inc >= fx(12)) && t.cost_energy.to_int() <= s.e_inc.to_int() * 60 * BIG_PLANT_ENERGY_MINUTES
             })
-            .max_by_key(|&o| ((self.info[o].energy * 1000 / fx(self.info[o].cost)).0 * self.weight(o) / 100, Reverse(o)));
+            .max_by_key(|&o| ((self.info[o].energy * 1000 / fx(self.info[o].cost)).0.saturating_mul(self.weight(o)) / 100, Reverse(o)));
         if big.is_some() {
             return big;
         }
         opts.iter()
             .copied()
             .filter(|&o| usable(o) && self.info[o].energy < fx(300))
-            .max_by_key(|&o| ((self.expected_energy(sim, o) * 1000 / fx(self.info[o].cost)).0 * self.weight(o) / 100, Reverse(o)))
+            .max_by_key(|&o| ((self.expected_energy(sim, o) * 1000 / fx(self.info[o].cost)).0.saturating_mul(self.weight(o)) / 100, Reverse(o)))
             .filter(|&o| self.expected_energy(sim, o) > Fx::ZERO)
     }
 
@@ -2105,7 +2105,7 @@ impl SkirmishAi {
                     .iter()
                     .copied()
                     .filter(|&o| self.info[o].role == Role::Combat && matches!(self.info[o].kind, Locomotion::Ground | Locomotion::Hover))
-                    .max_by_key(|&o| (self.info[o].speed.0 * self.weight(o) / 100, Reverse(self.info[o].cost), Reverse(o)));
+                    .max_by_key(|&o| (self.info[o].speed.0.saturating_mul(self.weight(o)) / 100, Reverse(self.info[o].cost), Reverse(o)));
                 want_ground_scout = choice.is_none();
             }
             // The island war's scout, first thing from an air plant.
@@ -2354,7 +2354,7 @@ impl SkirmishAi {
                 let score = if self.p.efficient && matches!(i.kind, Locomotion::Ground | Locomotion::Hover) { i.efficiency } else { i.value * bomber_weight };
                 // The profile's weight scales the score, as retail multiplies a unit's build
                 // score by it (a zero weight never reaches here: the gate keeps it out).
-                (score * self.weight(o) / 100, o)
+                (score.saturating_mul(self.weight(o)) / 100, o)
             })
             .collect();
         // Experimentals only within the level's number of them, from its minute on an economy that

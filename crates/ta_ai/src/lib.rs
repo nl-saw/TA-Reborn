@@ -1399,7 +1399,7 @@ impl SkirmishAi {
     /// A constructor's work rate as the profile sees it: multiplied by its build weight
     /// (0..=100), as retail multiplies a unit's build score by it.
     pub(crate) fn weighted_work(&self, o: usize) -> i64 {
-        (self.info[o].worker * self.info[o].speed).0 * self.weight(o) / 100
+        (self.info[o].worker * self.info[o].speed).0.saturating_mul(self.weight(o)) / 100
     }
 
     /// Returns this tick's commands.
