@@ -28,6 +28,9 @@ mod mobile_factories;
 #[path = "scaling_tests.rs"]
 mod scaling;
 
+#[path = "profile_tests.rs"]
+mod profiles;
+
 fn fixture() -> Sim {
     fixture_edit(|_| {})
 }
