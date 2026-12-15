@@ -1834,6 +1834,13 @@ impl<'a> Scan<'a> {
             let mut refs = vec![Reference::new("file", &format!("{}.tnt", path.trim_end_matches(".ota")), Words::text(en("Map terrain, without which the map is left out of the lists")), Severity::Warning)];
             for schema in &map.schemas {
                 optional(&mut refs, "weapon", &schema.meteor_weapon, Words::text(en("Map meteor weapon")), Severity::Warning);
+                // (The profile the map's computer players play: read at the battle's start from
+                // `ai/<name>.txt`, the name lowercased, as the game reads it. An empty name is no
+                // profile: the battle keeps the default weights and limits.)
+                let profile = schema.ai_profile.trim().to_lowercase();
+                if !profile.is_empty() {
+                    optional(&mut refs, "file", &format!("ai/{profile}.txt"), Words::text(en("Map AI profile")), Severity::Warning);
+                }
                 for placed in &schema.placed { optional(&mut refs, "placed", &placed.what, Words::text(en("Map placed unit/feature")), Severity::Warning); }
             }
             self.record(key("file", path), Record { path: path.into(), refs, ..Default::default() });
@@ -2153,9 +2160,9 @@ impl<'a> Scan<'a> {
         Self::content_uses(&facts.content, &mut add, &named);
         let profiles = files.iter().filter(|p| p.starts_with("ai/")).count();
         if profiles > 0 {
-            add("engine.ai_profiles", Support::Unused,
+            add("engine.ai_profiles", Support::Played,
                 enf("Files for TA's own computer players (ai/): {n}.", [("n", Fill::number(profiles))]),
-                en("Not used: TA Reborn's computer players are its own. They build from the mod's build lists and menus."));
+                en("Played: a battle reads its map's aiprofile, one of these, for its computer players: build weights and limits per difficulty, as in TA, on top of what they build otherwise. Units a profile does not name keep the defaults."));
         }
         let programs: Vec<String> = files.iter().filter(|p| is_program(p)).map(|p| p.rsplit('/').next().unwrap_or(p).to_string()).collect();
         if !programs.is_empty() {
@@ -3227,6 +3234,30 @@ mod tests {
         assert!(report.issues.iter().any(|i| i.message.contains("the file maps/orphan.tnt") && i.message.contains("left out of the lists") && i.severity == Severity::Warning));
     }
 
+    /// A map's `aiprofile` is checked where the battle reads it: `ai/<name>.txt`, the name
+    /// lowercased, with the file's absence a warning, and an empty name no profile at all (the
+    /// battle keeps the default weights and limits, and nothing is said).
+    #[test]
+    fn a_maps_ai_profile_is_checked_where_the_battle_reads_it() {
+        let f = Fixture::new();
+        let map = ta_formats::tnt::TntMap { width: 2, height: 2, sea_level: 0, tiles: vec![Box::new([0; 1024])], tile_map: vec![0], heights: vec![0; 4], features: vec![65535, 65535, 65535, 65535], feature_names: Vec::new(), minimap: ta_formats::image::IndexedImage::new(1, 1, 0), flags: Vec::new() };
+        let tnt = map.write().unwrap();
+        f.put("mod", "ai/default.txt", b"plan default\n");
+        f.put("mod", "maps/played.tnt", tnt.clone());
+        f.put("mod", "maps/played.ota", b"[GlobalHeader]{missionname=Played;[Schema 0]{Type=Network 1;aiprofile=DEFAULT;}}");
+        f.put("mod", "maps/gone.tnt", tnt.clone());
+        f.put("mod", "maps/gone.ota", b"[GlobalHeader]{missionname=Gone;[Schema 0]{Type=Network 1;aiprofile=NOPE;}}");
+        f.put("mod", "maps/none.tnt", tnt.clone());
+        f.put("mod", "maps/none.ota", b"[GlobalHeader]{missionname=None;[Schema 0]{Type=Network 1;aiprofile=;}}");
+        let report = validate_all(&f.vfs(&["mod"]));
+        let ai_issues: Vec<_> = report.issues.iter().filter(|i| i.message.contains("ai/")).collect();
+        assert_eq!(ai_issues.len(), 1, "only the gone map's profile is missing: {}", report.to_text());
+        let issue = ai_issues[0];
+        assert!(issue.message.contains("the file ai/nope.txt") && issue.message.contains("missing"), "{}", issue.message);
+        assert_eq!(issue.severity, Severity::Warning);
+        assert_eq!(issue.path, "maps/gone.ota");
+    }
+
     /// A map's own features (`maps/<map>.features`, a converted map's) are definitions its terrain
     /// may name: none missing. Two maps carry the same ones alike, which is no finding; one named
     /// like one of the game's own is (the game keeps its own).
@@ -3672,7 +3703,7 @@ mod tests {
         assert!(told("engine.sides").message.contains("Talon") && !told("engine.sides").message.contains("ARM"), "{}", told("engine.sides").message);
         assert!(told("engine.campaigns").message.ends_with(": 1."), "the engine's example is no campaign: {}", told("engine.campaigns").message);
         assert!(told("engine.programs").message.contains("TotalA.exe") || told("engine.programs").message.to_lowercase().contains("totala.exe"), "{}", told("engine.programs").message);
-        assert_eq!(told("engine.ai_profiles").support, Support::Unused);
+        assert_eq!(told("engine.ai_profiles").support, Support::Played);
         assert_eq!(told("engine.programs").support, Support::Unused);
         assert_eq!(told("engine.sides").support, Support::Played);
         assert!(report.engine.iter().all(|e| !report.issues.iter().any(|i| i.code == e.code)), "never findings");
