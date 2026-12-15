@@ -156,7 +156,7 @@ against the mod. A report kept before the check told them has none: CHECK AGAIN.
 | `engine.scenarios` | Scenarios of its own (`scenarios/*.toml`), by their titles | Played: listed on the Scenarios page under the mod's name, each known by the mod's id and its own |
 | `engine.soundtracks` | Soundtracks of its own (`music/<folder>/soundtrack.toml`), by their names | Played: offered by SOUNDTRACK, or in TA's place (`replaces_ta`); the jukebox lists each under its name |
 | `engine.presets` | Mutator presets of its own (`mutators/*.toml`), by their names | Played: on the MUTATORS tab of a skirmish and of the lobby, after TA Reborn's own, under the mod's name |
-| `engine.ai_profiles` | Files for TA's own computer players (`ai/`) | Not used: TA Reborn's computer players are its own |
+| `engine.ai_profiles` | Files for TA's own computer players (`ai/`) | Played: a battle reads its map's `aiprofile` for its computer players, as in TA |
 | `engine.programs` | Programs and engine patches (a patched `TotalA.exe`, DLLs) | Not used: TA Reborn runs no program a mod brings |
 
 A script value TA Reborn does not answer is a finding of its own (`script.value`, below).

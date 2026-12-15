@@ -406,7 +406,7 @@ mod.
 | Weapon IDs past 255, or shared with another weapon | Played: TA Reborn finds a weapon by its name and never reads its ID |
 | Sides and campaigns of its own | Played: offered in skirmish and multiplayer, and on the campaign screen |
 | Scenarios, soundtracks and mutator presets of its own | Played: on the Scenarios page, in SOUNDTRACK and the jukebox, on the MUTATORS tab, each under the mod's name ([scenarios](#scenarios), [soundtracks](#soundtracks), [mutator presets](#mutator-presets)) |
-| Files for TA's own computer players (`ai/`) | Not used: TA Reborn's computer players are its own |
+| Files for TA's own computer players (`ai/`) | Played: a battle reads its map's `aiprofile` for its computer players: build weights and limits per difficulty, on top of what they build otherwise ([AI profiles](AI_PROFILES.md)) |
 | Programs and engine patches (`TotalA.exe`, DLLs) | Not used ([below](#what-ta-reborn-does-not-run)) |
 
 [MOD_VALIDATION.md](MOD_VALIDATION.md) lists the codes the copied report and `ta-tools
@@ -588,7 +588,8 @@ Paths are read in any case.
   and folders up to 64 deep.
 - A definition file that does not parse is logged and passed over; it does not stop the game.
 - TA Reborn's computer players are its own: they play from the units' data and the side data's
-  `[CANBUILD]` lists, and read nothing from TA's `ai/` folder.
+  `[CANBUILD]` lists. A battle additionally reads its map's `aiprofile` from TA's `ai/` folder,
+  for build weights and limits per difficulty ([AI profiles](AI_PROFILES.md)).
 
 ### The mod.toml manifest
 
@@ -2612,4 +2613,5 @@ names the mod's folder (an absolute path, with its `mod.toml`):
 | The mods of saved games and replays | `crates/ta_config/src/records/mods.rs` |
 | Translations: reading a mod's `lang/`, the data's texts, showing them (`td`), the check, the launcher's mod words, `ta-tools i18n mod` | `crates/ta_data/src/lang.rs`, `crates/ta_ui/src/i18n.rs`, `crates/ta_data/src/validation/translations.rs`, `apps/ta_launcher/src/mod_words.rs`, `apps/ta_tools/src/i18n.rs` |
 | Scenarios, soundtracks and mutator presets: their formats, the game's lists, their check | `crates/ta_data/src/scenario.rs`, `soundtrack.rs`, `mutators.rs`, `crates/ta_data/src/validation/content.rs`, `apps/ta_game/src/scenario.rs` (`catalogue`), `apps/ta_game/src/audio.rs` (`apply_soundtrack`), `apps/ta_game/src/menu.rs` (`read_mod_presets`) |
+| AI profiles (`ai/*.txt`): the format, the computers' weights and limits, the game's wiring | `crates/ta_data/src/ai_profile.rs`, `crates/ta_ai/src/lib.rs` (`apply_profile`, `build_allowed`), `apps/ta_game/src/game.rs`; docs/AI_PROFILES.md |
 | `ta-tools` | `apps/ta_tools/src/main.rs` |

@@ -1882,6 +1882,15 @@ GOG/Steam install ──ta_vfs──► bytes ──ta_formats──► parsed f
   Unit roles come from properties (extractor, generator, factory, combat value...), never
   names, so mods work. Easy / Normal / Hard differ in `Params` (tech timing, wave sizes,
   factories, towers, production pace, how units are chosen, battle handling).
+* Retail-style AI profiles (`ai/*.txt`, `ta_data`'s `ai_profile.rs`): a map's schema names one
+  (`aiprofile`), the battle reads it through the VFS at its start, and the computers' choices are
+  weighed and limited by it, on top of everything above and never instead of it: build options'
+  scores, the prices they weigh units at, the work builders put into jobs, and how many of a type
+  may stand (intersecting the caps above, never replacing them). Resolution is by unit name, then
+  by the TDF `Category=` word, so a mod's units play at full weight unless a profile names them;
+  a name no unit is and no category carries passes by with a word in the log, as TA's resolver
+  no-ops past it. Normal plays the profiles' `plan medium`. The TDF's own `ai_weight`/`ai_limit`
+  TA's engine parsed and never read; neither does this one. Docs: docs/AI_PROFILES.md.
 * Personas (`Persona`, as Forged Alliance's computer players had them): Balanced, Rush,
   Turtle, Tech, Air, Naval, or Random, drawn from the game's seed and the player's number as the
   computer player is made (`Persona::resolve`: the same on every machine, and again when a saved
