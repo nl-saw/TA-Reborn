@@ -96,6 +96,9 @@ fn setup() -> Setup {
         sides: std::env::var("TA_TEST_SIDES").map(|s| s.split(',').map(|x| x.trim().to_ascii_uppercase()).collect()).unwrap_or_default(),
         players: std::env::var("TA_TEST_PLAYERS").ok().and_then(|v| v.parse().ok()).unwrap_or(2),
         swap: std::env::var("TA_TEST_SWAP").is_ok(),
+        // `TA_TEST_STARTS=2,3`: the start positions by index into the map's list (none: the
+        // map's first ones, in its order).
+        starts: std::env::var("TA_TEST_STARTS").map(|s| s.split(',').filter(|x| !x.trim().is_empty()).map(|x| x.trim().parse().expect("TA_TEST_STARTS: comma-separated numbers")).collect()).unwrap_or_default(),
         teams: std::env::var("TA_TEST_TEAMS").is_ok(),
         seed: std::env::var("TA_TEST_SEED").ok().and_then(|v| v.parse().ok()).unwrap_or(7),
         difficulty: [first, difficulty("TA_TEST_DIFFICULTY2").unwrap_or(first)],

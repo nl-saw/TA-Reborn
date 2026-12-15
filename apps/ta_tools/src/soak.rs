@@ -30,6 +30,10 @@ pub struct Options {
     pub sides: Vec<String>,
     pub difficulty: ta_ai::Difficulty,
     pub seed: u64,
+    /// The start positions by index into the map's list (none: the map's first two, its order).
+    pub starts: Vec<usize>,
+    /// The computer players' personas by name (none: Balanced each).
+    pub persona: Vec<String>,
     pub json: bool,
     pub details: bool,
 }
@@ -155,6 +159,18 @@ struct ModLine {
 
 /// Plays the battle and tells it: its exit code (an error when it could not start).
 pub fn run(options: &Options) -> Result<i32> {
+    /// The persona named for a player (none named: Balanced).
+    fn persona_of(names: &[String], i: usize) -> anyhow::Result<ta_ai::Persona> {
+        let Some(name) = names.get(i) else { return Ok(ta_ai::Persona::default()) };
+        ta_ai::Persona::ALL
+            .iter()
+            .copied()
+            .find(|p| p.key().eq_ignore_ascii_case(name.trim()))
+            .ok_or_else(|| {
+                let all = ta_ai::Persona::ALL.iter().map(|p| p.key()).collect::<Vec<_>>().join(", ");
+                anyhow::anyhow!("--persona: no persona named '{name}' (one of: {all})")
+            })
+    }
     anyhow::ensure!((1..=240).contains(&options.minutes), "--minutes: 1 to 240");
     let install = crate::find_install()?;
     let given = crate::given_mods()?;
@@ -175,6 +191,8 @@ pub fn run(options: &Options) -> Result<i32> {
         sides: options.sides.clone(),
         seed: options.seed,
         difficulty: [options.difficulty; 2],
+        starts: options.starts.clone(),
+        persona: [persona_of(&options.persona, 0)?, persona_of(&options.persona, 1)?],
         ..Setup::default()
     };
     if !options.json {
@@ -625,7 +643,7 @@ mod tests {
     /// the exit code.
     #[test]
     fn the_report_reads_for_a_mods_maker() {
-        let options = Options { map: "Mossvale".into(), minutes: 12, sides: Vec::new(), difficulty: ta_ai::Difficulty::Normal, seed: 7, json: false, details: false };
+        let options = Options { map: "Mossvale".into(), minutes: 12, sides: Vec::new(), difficulty: ta_ai::Difficulty::Normal, seed: 7, starts: Vec::new(), persona: Vec::new(), json: false, details: false };
         let mut played = report(12, [1, 0]);
         played.players[0].built.insert("SPRINTER".into(), 4);
         played.players[0].offered = vec!["SPRINTER".into()];

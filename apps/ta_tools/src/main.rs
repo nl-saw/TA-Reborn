@@ -99,6 +99,13 @@ enum Cmd {
         /// The game's random seed: another plays another battle.
         #[arg(long, default_value_t = 7)]
         seed: u64,
+        /// The start positions by index into the map's list, comma-separated, one per player
+        /// (default: the map's first two, in its own order): `2,3` plays its third and fourth.
+        #[arg(long, value_delimiter = ',')]
+        starts: Vec<usize>,
+        /// The computer players' personas by name, comma-separated (default: Balanced each).
+        #[arg(long, value_delimiter = ',')]
+        persona: Vec<String>,
         /// The report as JSON.
         #[arg(long)]
         json: bool,
@@ -795,8 +802,8 @@ fn main() -> Result<()> {
         Cmd::ModInstall { package, mods_dir, id, name } => mod_install(&package, &mods_dir, id, name)?,
         Cmd::Mod { cmd: ModCmd::New { folder, id, name } } | Cmd::ModNew { folder, id, name } => mod_new::run(&folder, id, name)?,
         Cmd::Mod { cmd: ModCmd::Pack { folder, out, force } } => mod_pack::run(&folder, out.as_deref(), force)?,
-        Cmd::Soak { map, minutes, sides, difficulty, seed, json, details } => {
-            let code = soak::run(&soak::Options { map, minutes, sides, difficulty: difficulty.difficulty(), seed, json, details })?;
+        Cmd::Soak { map, minutes, sides, difficulty, seed, starts, persona, json, details } => {
+            let code = soak::run(&soak::Options { map, minutes, sides, difficulty: difficulty.difficulty(), seed, starts, persona, json, details })?;
             if code != 0 { std::process::exit(code); }
         }
         Cmd::Brand { out } => brand::run(&out)?,

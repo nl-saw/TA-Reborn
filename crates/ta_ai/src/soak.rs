@@ -46,6 +46,9 @@ pub struct Setup {
     pub players: usize,
     /// The start positions rotated by one.
     pub swap: bool,
+    /// The start positions by index into the map's list, one per player (none named: the map's
+    /// own first ones, in its order, rotated by `swap`).
+    pub starts: Vec<usize>,
     /// The players on two alternating teams (a 2v2 of four).
     pub teams: bool,
     /// The game's random seed, and with it the computer players' choices.
@@ -82,6 +85,7 @@ impl Default for Setup {
             sides: Vec::new(),
             players: 2,
             swap: false,
+            starts: Vec::new(),
             teams: false,
             seed: 7,
             difficulty: [Difficulty::Normal; 2],
@@ -112,6 +116,8 @@ pub enum SetupError {
     Map(String, String),
     /// Fewer start positions than players.
     Starts { map: String, players: usize },
+    /// A start position index the map does not have.
+    Start { map: String, index: usize },
     /// A side whose Commander is no unit the data has.
     Commander { side: String, commander: String },
     /// A level parameter the computer players do not have.
@@ -138,6 +144,7 @@ impl std::fmt::Display for SetupError {
             SetupError::NoMap(map) => write!(f, "map '{map}' not found (see `ta-tools find maps --ext tnt`)"),
             SetupError::Map(map, why) => write!(f, "map '{map}' does not read: {why}"),
             SetupError::Starts { map, players } => write!(f, "map '{map}' has fewer than {players} start positions"),
+            SetupError::Start { map, index } => write!(f, "map '{map}' has no start position {index}"),
             SetupError::Commander { side, commander } => write!(f, "side {side}'s Commander, {commander}, is no unit the data has"),
             SetupError::Tweak(name) => write!(f, "unknown AI parameter {name}"),
         }
@@ -417,11 +424,22 @@ impl Battle {
         if n < 2 || starts.len() < n {
             return Err(SetupError::Starts { map: map_name, players: n });
         }
+        if !setup.starts.is_empty() {
+            if setup.starts.len() < n {
+                return Err(SetupError::Starts { map: setup.map.clone(), players: n });
+            }
+            for &index in &setup.starts {
+                if starts.get(index).is_none() {
+                    return Err(SetupError::Start { map: setup.map.clone(), index });
+                }
+            }
+        }
         let swap = setup.swap as usize;
         let teams = setup.teams;
         let players: Vec<PlayerSetup> = (0..n)
             .map(|i| {
-                let s = &starts[(i + swap) % n];
+                let idx = if setup.starts.is_empty() { (i + swap) % n } else { setup.starts[i] };
+                let s = &starts[idx];
                 PlayerSetup {
                     side: sides[i].0.clone(),
                     color: i as u8,
