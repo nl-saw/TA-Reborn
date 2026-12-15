@@ -56,6 +56,13 @@
   yard still goes up for a persona at home at sea, its fleet waiting off it for something to
   hunt; the other computer players build yards only where warships can get within gun range of
   an enemy base, as before.
+- The Naval computer player gets its second shipyard up sooner. A land factory already under
+  construction held the yard task back, so where a factory was nearly always building — as on
+  Shore to Shore — the persona at home at sea waited on that factory before each new yard and the
+  second yard arrived late. It now raises the yard while a factory is still going up, the navy
+  being its whole point, while the metal it must bank and the cap on its yards still keep the
+  building in check, so it leans on yards without abandoning the rest of its economy. The other
+  computer players are unchanged: a pending factory still holds their yard back.
 - Supreme Commander: Forged Alliance's Fatboy fires only the guns that face its target (converter
   version 26: UPDATE on the Mods page). All four of its guns fired at anything, the two on the far
   side shooting across its own hull, and its shells burst on the unit on its bay; on dry land its

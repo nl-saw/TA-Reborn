@@ -191,8 +191,11 @@ impl SkirmishAi {
         let n = self.naval.clone()?;
         let yards = s.kinds.iter().filter(|&&k| k == Locomotion::Naval).count();
         // A persona at home at sea takes the yard wherever its builders can put one up, even
-        // where the sea cannot reach the enemy; the others build only where the navy can.
-        if (!n.reaches && !self.p.naval_first) || yards >= 3 || plan.pending[Role::Factory as usize] > 0 || !b.ai_build_options(sim.unit_type(b)).contains(&n.yard) {
+        // where the sea cannot reach the enemy; the others build only where the navy can. A land
+        // factory going up does not hold the yard back for the persona at home at sea — the navy
+        // is its whole point — but the income bar and the yard/factory caps below still keep the
+        // building in check, so it focuses on yards without abandoning the rest of its economy.
+        if (!n.reaches && !self.p.naval_first) || yards >= 3 || (plan.pending[Role::Factory as usize] > 0 && !self.p.naval_first) || !b.ai_build_options(sim.unit_type(b)).contains(&n.yard) {
             return None;
         }
         let types = s.factory_types.clone();
