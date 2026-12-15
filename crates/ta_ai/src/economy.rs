@@ -217,6 +217,11 @@ impl SkirmishAi {
         let order = |order: Order, queue: bool| Command::Order { player: me, units: vec![b.id], order, queue };
         match task {
             Task::Build(type_id, pos) => {
+                // (The profile's last word: a unit over its limit, or of no build weight, is not
+                // put up, whichever task thought of it — retail's allocator never offers it.)
+                if !self.build_allowed(s, type_id) {
+                    return;
+                }
                 plan.reserved.push((pos, fx(sim.types.get(type_id).radius.to_int() + 16)));
                 self.note_pending(plan, type_id);
                 if self.info[type_id].role == Role::AntiAir {
@@ -239,6 +244,11 @@ impl SkirmishAi {
                 }
             }
             Task::ReclaimBuild(feature, type_id, pos) => {
+                // (The profile's last word, as above: without the build the reclaim would only
+                // strand the wreck's metal, so the whole task waits for a think that may allow it.)
+                if !self.build_allowed(s, type_id) {
+                    return;
+                }
                 plan.reserved.push((pos, fx(sim.types.get(type_id).radius.to_int() + 16)));
                 plan.pending[self.info[type_id].role as usize] += 1;
                 out.push(order(Order::Reclaim(feature), false));
@@ -516,7 +526,9 @@ impl SkirmishAi {
         // Buildings for where the builder works (land, or water for ships); extractors and
         // power may be either, whichever suits the site (underwater deposits, tides).
         let naval = bi.kind == Locomotion::Naval;
-        let all_opts: Vec<usize> = b.ai_build_options(sim.unit_type(b)).iter().copied().filter(|&o| sim.is_allowed(o)).collect();
+        // (The profile gates what may be offered: a unit over its limit, or of no build weight,
+        // is not put up, as retail's allocator does not offer it.)
+        let all_opts: Vec<usize> = b.ai_build_options(sim.unit_type(b)).iter().copied().filter(|&o| sim.is_allowed(o) && self.build_allowed(s, o)).collect();
         let opts: Vec<usize> = all_opts.iter().copied().filter(|&o| self.info[o].land != naval).collect();
         let commander = bi.commander;
         let t2 = bi.tech >= 2;
@@ -913,7 +925,9 @@ impl SkirmishAi {
         opts.iter().copied().filter(|&o| self.info[o].role == role && self.info[o].transport == 0).max_by_key(|&o| {
             let i = &self.info[o];
             let aa = (i.air_dps as i128 * i.hp as i128 / i.cost.max(1) as i128).min(i64::MAX as i128) as i64;
-            (i.value.max(aa), Reverse(o))
+            // The profile's weight scales the score, as retail multiplies a unit's build score
+            // by it.
+            (i.value.max(aa).saturating_mul(self.weight(o)) / 100, Reverse(o))
         })
     }
 
@@ -924,7 +938,7 @@ impl SkirmishAi {
             opts.iter()
                 .copied()
                 .filter(|&o| self.info[o].role == Role::Extractor && self.info[o].land != water && !sim.types.get(o).needs_geo)
-                .max_by_key(|&o| (sim.types.get(o).extracts_metal.0, Reverse(self.info[o].cost), Reverse(o)))
+                .max_by_key(|&o| (sim.types.get(o).extracts_metal.0 * self.weight(o) / 100, Reverse(self.info[o].cost), Reverse(o)))
         };
         let exts = [best(false), best(true)];
         if exts == [None, None] {
@@ -1086,7 +1100,7 @@ impl SkirmishAi {
         if s.count[Role::Defense as usize] + plan.pending[Role::Defense as usize] >= 2 + s.minutes as usize / 2 {
             return None;
         }
-        let opts: Vec<usize> = b.ai_build_options(sim.unit_type(b)).iter().copied().filter(|&o| self.info[o].land && sim.is_allowed(o)).collect();
+        let opts: Vec<usize> = b.ai_build_options(sim.unit_type(b)).iter().copied().filter(|&o| self.info[o].land && sim.is_allowed(o) && self.build_allowed(s, o)).collect();
         let tower = opts.iter().copied().filter(|&o| self.info[o].role == Role::Defense && self.info[o].cost <= 800).max_by_key(|&o| (self.info[o].value, Reverse(o)))?;
         let toward = self.nearest_enemy_base(mex).map_or(FxVec3::ZERO, |e| (e - mex).xz().normalize());
         let site = self.find_site(sim, tower, mex + toward.scale(fx(56)), 5, &|_| true)?;
@@ -1166,14 +1180,14 @@ impl SkirmishAi {
                 let t = sim.types.get(o);
                 usable(o) && self.info[o].energy >= fx(300) && (s.metal * 3 >= t.cost_metal || s.m_inc >= fx(12)) && t.cost_energy.to_int() <= s.e_inc.to_int() * 60 * BIG_PLANT_ENERGY_MINUTES
             })
-            .max_by_key(|&o| ((self.info[o].energy * 1000 / fx(self.info[o].cost)).0, Reverse(o)));
+            .max_by_key(|&o| ((self.info[o].energy * 1000 / fx(self.info[o].cost)).0 * self.weight(o) / 100, Reverse(o)));
         if big.is_some() {
             return big;
         }
         opts.iter()
             .copied()
             .filter(|&o| usable(o) && self.info[o].energy < fx(300))
-            .max_by_key(|&o| ((self.expected_energy(sim, o) * 1000 / fx(self.info[o].cost)).0, Reverse(o)))
+            .max_by_key(|&o| ((self.expected_energy(sim, o) * 1000 / fx(self.info[o].cost)).0 * self.weight(o) / 100, Reverse(o)))
             .filter(|&o| self.expected_energy(sim, o) > Fx::ZERO)
     }
 
@@ -1253,12 +1267,15 @@ impl SkirmishAi {
                 continue;
             }
             let reaches = i.kind == Locomotion::Air || self.factory_reaches(sim, o);
+            // (A factory's cost reads as the profile sees it: its build weight divides it, so a
+            // heavier plant is put up the sooner, as retail's weighted scores prefer it.)
+            let cost = self.effective_cost(o);
             let key = if first {
-                (false, false, false, false, false, i.cost)
+                (false, false, false, false, false, cost)
             } else if air_first && i.kind == Locomotion::Air {
-                (false, false, false, false, false, i.cost)
+                (false, false, false, false, false, cost)
             } else {
-                (air_first, s.factory_types.contains(&o), !reaches, i.kind == Locomotion::Air && (!air_ok || s.kinds.contains(&Locomotion::Air)), i.kind == Locomotion::Air, i.cost)
+                (air_first, s.factory_types.contains(&o), !reaches, i.kind == Locomotion::Air && (!air_ok || s.kinds.contains(&Locomotion::Air)), i.kind == Locomotion::Air, cost)
             };
             keyed.push((key, o));
         }
@@ -1304,7 +1321,7 @@ impl SkirmishAi {
             .filter(|&o| self.info[o].role == Role::Factory && !self.advanced_factory(sim, o) && !self.info[o].experimental_factory && !matches!(self.info[o].kind, Locomotion::Air | Locomotion::Naval) && !s.factory_types.contains(&o))
             .collect();
         let reaching: Vec<usize> = cands.into_iter().filter(|&o| self.factory_reaches(sim, o)).collect();
-        let f = reaching.into_iter().min_by_key(|&o| (self.info[o].cost, o))?;
+        let f = reaching.into_iter().min_by_key(|&o| (self.effective_cost(o), o))?;
         let site = self.place(sim, b, f, Zone::Ring, 170 + 40 * s.count[Role::Factory as usize] as i64, plan)?;
         Some(Task::Build(f, site))
     }
@@ -1320,7 +1337,7 @@ impl SkirmishAi {
             .iter()
             .copied()
             .filter(|&o| self.info[o].role == Role::Factory && !self.advanced_factory(sim, o) && !self.info[o].experimental_factory && makes(self, &sim.types.get(o).ai_build_options))
-            .min_by_key(|&o| (self.info[o].cost, o))?;
+            .min_by_key(|&o| (self.effective_cost(o), o))?;
         let site = self.place(sim, b, f, Zone::Ring, 170 + 40 * s.count[Role::Factory as usize] as i64, plan)?;
         Some(Task::Build(f, site))
     }
@@ -1998,7 +2015,7 @@ impl SkirmishAi {
             // the simulation takes what floats with no depth it keeps to for a ship: its Croc, Seal
             // and Gimp, from the advanced vehicle plants and Core's advanced kbot lab.)
             let ships = self.launches_ships(sim, f.type_id);
-            let opts: Vec<usize> = sim.unit_type(f).ai_build_options.iter().copied().filter(|&o| sim.is_allowed(o) && (ships || self.info[o].kind != Locomotion::Naval)).collect();
+            let opts: Vec<usize> = sim.unit_type(f).ai_build_options.iter().copied().filter(|&o| sim.is_allowed(o) && self.build_allowed(s, o) && (ships || self.info[o].kind != Locomotion::Naval)).collect();
             // Constructors: the fastest worker that builds extractors and power.
             let builder = |tech: u8| {
                 opts.iter()
@@ -2007,12 +2024,12 @@ impl SkirmishAi {
                         let i = &self.info[o];
                         i.role == Role::Builder && (i.builds_mex || i.builds_energy) && (i.tech >= 2) == (tech >= 2)
                     })
-                    .max_by_key(|&o| ((self.info[o].worker * self.info[o].speed).0, Reverse(o)))
+                    .max_by_key(|&o| (self.weighted_work(o), Reverse(o)))
             };
             let air = fi.kind == Locomotion::Air;
             if fi.kind == Locomotion::Naval {
                 if boats < want_boats && (boats == 0 || fleet >= 2) {
-                    let boat = opts.iter().copied().filter(|&o| self.info[o].role == Role::Builder && self.info[o].kind == Locomotion::Naval).max_by_key(|&o| ((self.info[o].worker * self.info[o].speed).0, Reverse(o)));
+                    let boat = opts.iter().copied().filter(|&o| self.info[o].role == Role::Builder && self.info[o].kind == Locomotion::Naval).max_by_key(|&o| (self.weighted_work(o), Reverse(o)));
                     if let Some(t) = boat {
                         boats += 1;
                         out.push(Command::Produce { player: me, factory: f.id, type_id: t, count: 1 });
@@ -2034,7 +2051,7 @@ impl SkirmishAi {
             }
             let mut choice = None;
             if expanders < want_far && matches!(fi.kind, Locomotion::Air | Locomotion::Hover) {
-                choice = opts.iter().copied().filter(|&o| self.expander(o)).max_by_key(|&o| ((self.info[o].worker * self.info[o].speed).0, Reverse(o)));
+                choice = opts.iter().copied().filter(|&o| self.expander(o)).max_by_key(|&o| (self.weighted_work(o), Reverse(o)));
                 if let Some(t) = choice {
                     expanders += 1;
                     log::debug!("{} min: P{me} makes {} for {far} deposits out of reach", s.minutes, sim.types.get(t).name);
@@ -2067,19 +2084,19 @@ impl SkirmishAi {
             // soon wanted and none of ours does (TA's Core: its advanced construction kbot's lab,
             // its Gantry's).
             if choice.is_none() && way_builder {
-                choice = opts.iter().copied().filter(|&o| self.opens_way_to_experimentals(sim, o)).min_by_key(|&o| (self.info[o].cost, o));
+                choice = opts.iter().copied().filter(|&o| self.opens_way_to_experimentals(sim, o)).min_by_key(|&o| (self.effective_cost(o), o));
                 way_builder = choice.is_none();
             }
             if choice.is_none() && exp_builder {
-                choice = opts.iter().copied().filter(|&o| self.builds_experimentals(sim, o)).min_by_key(|&o| (self.info[o].cost, o));
+                choice = opts.iter().copied().filter(|&o| self.builds_experimentals(sim, o)).min_by_key(|&o| (self.effective_cost(o), o));
                 exp_builder = choice.is_none();
             }
             if choice.is_none() && silo_builder {
-                choice = opts.iter().copied().filter(|&o| self.builds_silo(o)).min_by_key(|&o| (self.info[o].cost, o));
+                choice = opts.iter().copied().filter(|&o| self.builds_silo(o)).min_by_key(|&o| (self.effective_cost(o), o));
                 silo_builder = choice.is_none();
             }
             if choice.is_none() && top_builders < want_top {
-                choice = opts.iter().copied().filter(|&o| self.constructor(o) && self.info[o].tech >= top_tech).max_by_key(|&o| ((self.info[o].worker * self.info[o].speed).0, Reverse(o)));
+                choice = opts.iter().copied().filter(|&o| self.constructor(o) && self.info[o].tech >= top_tech).max_by_key(|&o| (self.weighted_work(o), Reverse(o)));
                 top_builders += choice.is_some() as usize;
             }
             // The scout, after the first two constructors.
@@ -2088,12 +2105,12 @@ impl SkirmishAi {
                     .iter()
                     .copied()
                     .filter(|&o| self.info[o].role == Role::Combat && matches!(self.info[o].kind, Locomotion::Ground | Locomotion::Hover))
-                    .max_by_key(|&o| (self.info[o].speed, Reverse(self.info[o].cost), Reverse(o)));
+                    .max_by_key(|&o| (self.info[o].speed.0 * self.weight(o) / 100, Reverse(self.info[o].cost), Reverse(o)));
                 want_ground_scout = choice.is_none();
             }
             // The island war's scout, first thing from an air plant.
             if choice.is_none() && air && want_scout {
-                choice = opts.iter().copied().filter(|&o| self.is_scout(o)).min_by_key(|&o| (self.info[o].cost, o));
+                choice = opts.iter().copied().filter(|&o| self.is_scout(o)).min_by_key(|&o| (self.effective_cost(o), o));
                 want_scout = choice.is_none();
             }
             // Mopping up: bombers finish the last buildings sooner than more lifts would.
@@ -2334,7 +2351,10 @@ impl SkirmishAi {
                 let i = &self.info[o];
                 // (In an island war, bombers above all: the Commander is their target.)
                 let bomber_weight = if i.bomber { if self.p.air_doctrine && self.island { 4 } else { 2 } } else { 1 };
-                (if self.p.efficient && matches!(i.kind, Locomotion::Ground | Locomotion::Hover) { i.efficiency } else { i.value * bomber_weight }, o)
+                let score = if self.p.efficient && matches!(i.kind, Locomotion::Ground | Locomotion::Hover) { i.efficiency } else { i.value * bomber_weight };
+                // The profile's weight scales the score, as retail multiplies a unit's build
+                // score by it (a zero weight never reaches here: the gate keeps it out).
+                (score * self.weight(o) / 100, o)
             })
             .collect();
         // Experimentals only within the level's number of them, from its minute on an economy that

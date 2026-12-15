@@ -125,6 +125,18 @@ pub enum Difficulty {
     Hard,
 }
 
+impl Difficulty {
+    /// The retail AI profile difficulty this plays at: Normal plays Medium's `plan` blocks, as
+    /// retail's difficulties were easy, medium and hard.
+    pub fn ai_profile_difficulty(self) -> ta_data::ai_profile::AiDifficulty {
+        match self {
+            Difficulty::Easy => ta_data::ai_profile::AiDifficulty::Easy,
+            Difficulty::Normal => ta_data::ai_profile::AiDifficulty::Medium,
+            Difficulty::Hard => ta_data::ai_profile::AiDifficulty::Hard,
+        }
+    }
+}
+
 /// How a computer player plays, whatever its difficulty: its personality, as Forged Alliance's
 /// computer players had them. It shapes what it builds and when it attacks. (Saved games and
 /// replays keep it by its place in this list: new ones go at the end.)
@@ -578,6 +590,14 @@ pub struct SkirmishAi {
     enemy_base_seen: Vec<bool>,
     ally_base_owners: Vec<u8>,
     info: Vec<TypeInfo>,
+    /// The map's AI profile (`ai/*.txt`) as a build weight per unit type (0..=100, default 100):
+    /// retail scales a unit's build score by its weight, so picks lean towards the heavier ones
+    /// and a zero weight bans the unit. Units the profile does not name keep 100.
+    weights: Vec<u8>,
+    /// The same profile's build limit per unit type (-1 unlimited, 0 banned, n = at most n
+    /// standing): a unit over its limit is not offered for building, as retail's allocator does
+    /// not offer it. Units the profile does not name are unlimited.
+    limits: Vec<i32>,
     deposits: Vec<Deposit>,
     vents: Vec<Vent>,
     /// Seen enemy ground firepower, enemy anti-air cover (in sight, and the anti-aircraft
@@ -809,6 +829,10 @@ struct Survey<'a> {
     /// to set out then, and on a small map came in with the ceasefire still running.)
     peace: bool,
     own: Vec<&'a Unit>,
+    /// How many of each unit type stand, finished and unfinished alike: the profile's limits
+    /// count them, as retail counts the entities that exist (not factory queues, whose units do
+    /// not exist yet).
+    type_counts: Vec<usize>,
     /// Finished mobile builders (commander included).
     builders: Vec<&'a Unit>,
     /// Finished factories.
@@ -1287,6 +1311,8 @@ impl SkirmishAi {
             brimming: Fx::ZERO,
             reach: vec![None; info.len()],
             info,
+            weights: vec![100; sim.types.types.len()],
+            limits: vec![-1; sim.types.types.len()],
             wave: 0,
             last_attack_tick: 0,
             muster: None,
@@ -1339,6 +1365,41 @@ impl SkirmishAi {
             experimentals_reachable,
             energy_per_metal,
         }
+    }
+
+    /// Applies a retail AI profile (`ai/*.txt`, resolved against this battle's units): weights
+    /// scale build preference, limits cap how many of a unit may stand. Call once at spawn;
+    /// units the profile does not name keep weight 100 and no limit, as in retail.
+    pub fn apply_profile(&mut self, tables: &ta_data::ai_profile::AiProfileTables) {
+        let n = self.weights.len().min(tables.weights.len());
+        self.weights[..n].copy_from_slice(&tables.weights[..n]);
+        let n = self.limits.len().min(tables.limits.len());
+        self.limits[..n].copy_from_slice(&tables.limits[..n]);
+    }
+
+    /// Whether the profile lets this unit be built: its weight above zero and its limit (how
+    /// many may stand, `ai/*.txt`) not reached. Retail's allocator gates its offers the same
+    /// way; a unit the profile does not name is always allowed.
+    pub(crate) fn build_allowed(&self, s: &Survey, o: usize) -> bool {
+        self.weights[o] > 0 && (self.limits[o] < 0 || s.type_counts[o] < self.limits[o] as usize)
+    }
+
+    /// The profile's build weight of a unit (0..=100, default 100): retail multiplies a unit's
+    /// build score by it, so picks scale with it, and a "cheapest" pick divides by it.
+    pub(crate) fn weight(&self, o: usize) -> i64 {
+        i64::from(self.weights[o])
+    }
+
+    /// A unit's cost as the profile sees it: divided by its build weight (0..=100), so a heavier
+    /// unit reads cheaper to a "cheapest" pick, as retail's weighted scores prefer it.
+    pub(crate) fn effective_cost(&self, o: usize) -> i64 {
+        self.info[o].cost.saturating_mul(100) / self.weight(o).max(1)
+    }
+
+    /// A constructor's work rate as the profile sees it: multiplied by its build weight
+    /// (0..=100), as retail multiplies a unit's build score by it.
+    pub(crate) fn weighted_work(&self, o: usize) -> i64 {
+        (self.info[o].worker * self.info[o].speed).0 * self.weight(o) / 100
     }
 
     /// Returns this tick's commands.
@@ -1439,6 +1500,7 @@ impl SkirmishAi {
             ceasefire: sim.ceasefire_left().is_some(),
             peace: sim.ceasefire_left().is_some_and(|left| left > 45 * SECOND),
             own: Vec::new(),
+            type_counts: vec![0; sim.types.types.len()],
             builders: Vec::new(),
             factories: Vec::new(),
             army: Vec::new(),
@@ -1502,6 +1564,7 @@ impl SkirmishAi {
                 continue;
             }
             s.own.push(u);
+            s.type_counts[u.type_id] += 1;
             let i = &self.info[u.type_id];
             s.count[i.role as usize] += 1;
             // Units following a mission script (waiting, patrolling...) are left to it.

@@ -86,7 +86,9 @@ impl SkirmishAi {
                 .ai_build_options
                 .iter()
                 .copied()
-                .filter(|&o| sim.is_allowed(o) && sim.types.get(o).locomotion != Locomotion::Static)
+                // (The profile gates what the mobile factory may turn out: a unit over its
+                // limit, or of no build weight, is not made.)
+                .filter(|&o| sim.is_allowed(o) && self.build_allowed(s, o) && sim.types.get(o).locomotion != Locomotion::Static)
                 .filter(|&o| matches!(self.info[o].role, Role::Combat | Role::AntiAirUnit) && self.info[o].transport == 0)
                 .filter(|&o| {
                     let ot = sim.types.get(o);
@@ -95,7 +97,9 @@ impl SkirmishAi {
                 .max_by_key(|&o| {
                     let i = &self.info[o];
                     let aa = (i.air_dps as i128 * i.hp as i128 / i.cost.max(1) as i128).min(i64::MAX as i128) as i64;
-                    (i.value.max(aa), std::cmp::Reverse(o))
+                    // The profile's weight scales the score, as retail multiplies a unit's build
+                    // score by it.
+                    (i.value.max(aa).saturating_mul(self.weight(o)) / 100, std::cmp::Reverse(o))
                 });
             if let Some(type_id) = best {
                 out.push(Command::Produce { player: self.player, factory: u.id, type_id, count: 1 });
