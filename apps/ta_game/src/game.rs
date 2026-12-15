@@ -976,6 +976,29 @@ impl Game {
         {
             effects.set_rain(on);
         }
+        // (Retail's AI profiles: the map's `aiprofile` names an `ai/*.txt` of build weights and
+        // limits under `plan` blocks, and each computer plays the blocks of its difficulty. A
+        // profile that is not there, or cannot be read, leaves the computers at the default
+        // weights and limits, as a battle with no profile does.)
+        let profile_name = schema.ai_profile.trim().to_ascii_lowercase();
+        let profile = if profile_name.is_empty() {
+            None
+        } else {
+            match vfs.read_opt(&format!("ai/{profile_name}.txt")).map(String::from_utf8) {
+                Some(Ok(text)) => Some(ta_data::ai_profile::AiProfile::parse(&text)),
+                _ => {
+                    log::warn!("AI profile '{}' not readable (ai/{profile_name}.txt): the computers keep the default weights and limits", schema.ai_profile);
+                    None
+                }
+            }
+        };
+        // (What the profile's names resolve against: every unit's name and its `Category=` words.
+        // A name neither is nor belongs to is skipped, as in retail, and said so.)
+        let profile_units = ta_data::ai_profile::ProfileUnits {
+            names: sim.types.types.iter().map(|t| t.def.name.as_str()).collect(),
+            categories: sim.types.types.iter().map(|t| t.def.category.as_str()).collect(),
+        };
+        let mut profile_unknown_warned = false;
         // (A scenario's enemies nobody plays have no computer player: their units follow
         // their orders.)
         let ais = setup
@@ -988,6 +1011,18 @@ impl Game {
                 // machine, and again when the game is loaded.)
                 Controller::Ai(d, persona, _) => {
                     let mut ai = ta_ai::SkirmishAi::with_persona(i as u8, &sim, d, persona);
+                    // (The map's AI profile, at this computer's difficulty: its weights scale
+                    // what it builds, its limits cap how many of a unit may stand.)
+                    if let Some(profile) = &profile {
+                        let tables = profile.tables(d.ai_profile_difficulty(), &profile_units);
+                        if !profile_unknown_warned {
+                            for name in &tables.unknown {
+                                log::warn!("AI profile '{}': no unit or category named '{name}' (ignored)", schema.ai_profile);
+                            }
+                            profile_unknown_warned = true;
+                        }
+                        ai.apply_profile(&tables);
+                    }
                     // (A Conquest battle's enemies hear of our aircraft a little before they come.)
                     if let Some((_, tick)) = aircraft_warning.filter(|&(me, _)| sim.is_enemy(i as u8, me)) {
                         ai.expect_aircraft(tick);
