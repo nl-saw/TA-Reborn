@@ -48,6 +48,14 @@
   aircraft with the Commander.
 
 ### Fixed
+- The Naval computer player takes to the sea from an inland start. It looked for a shipyard site
+  only a fixed distance from home, and on maps whose starts sit more than eighty cells from the
+  nearest water it gave up and never built a fleet. It now searches as far as an eighth of the
+  map's diagonal and takes the yard wherever its builders can put one up: what the sea reaches
+  shapes the fleet's orders, not whether the yard goes up. Where the sea reaches no enemy the
+  yard still goes up for a persona at home at sea, its fleet waiting off it for something to
+  hunt; the other computer players build yards only where warships can get within gun range of
+  an enemy base, as before.
 - Supreme Commander: Forged Alliance's Fatboy fires only the guns that face its target (converter
   version 26: UPDATE on the Mods page). All four of its guns fired at anything, the two on the far
   side shooting across its own hull, and its shells burst on the unit on its bay; on dry land its

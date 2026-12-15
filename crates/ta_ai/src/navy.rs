@@ -3,6 +3,8 @@
 //! buildings, extractors under water, fleets. Knowing of nothing to hit, it sails for the
 //! enemy's coast to find something; outgunned, it falls back and comes again once stronger
 //! than what drove it off, and ships finished meanwhile join a push that is going well.
+//! A persona at home at sea takes its shipyard wherever its builders can put one up, not only
+//! where the sea reaches the enemy; its fleet then waits off the yard for something to hunt.
 
 use rustc_hash::FxHashSet;
 use ta_sim::world::{CELL, MoveSpec};
@@ -10,7 +12,8 @@ use ta_sim::world::{CELL, MoveSpec};
 use super::*;
 
 /// What the sea offers us: a shipyard our builders can put up, a site for it near home, and
-/// whether warships from there can get within gun range of an enemy base.
+/// whether the navy from there has somewhere to be: warships that can get within gun range of an
+/// enemy base, or a persona at home at sea, which takes the yard wherever its builders can.
 #[derive(Clone, Debug)]
 pub(crate) struct Naval {
     pub yard: usize,
@@ -164,22 +167,32 @@ impl SkirmishAi {
             return;
         };
         self.naval_tries += 1;
-        let Some(site) = self.find_site(sim, yard, self.base, 56, &|p| self.builder_reaches(sim, b, p, yard)) else {
+        // How far from home to look for water: a persona at home at sea looks an eighth of the
+        // map's diagonal — enough for starts that lie some eighty-odd cells from the sea, the
+        // ring search widening out to the water; the others look but a little around home.
+        let (w, h) = (sim.world.width as i64, sim.world.height as i64);
+        let radius = if self.p.naval_first { 56.max(((w * w + h * h).isqrt() / 8) as i32) } else { 56 };
+        let Some(site) = self.find_site(sim, yard, self.base, radius, &|p| self.builder_reaches(sim, b, p, yard)) else {
             log::debug!("P{} found no {} site near home", self.player, sim.types.get(yard).name);
             return;
         };
+        // Whether the navy from this yard can get within gun range of an enemy base. The yard
+        // goes up wherever a persona at home at sea can put one (its task below lifts this
+        // filter); the others build only where the navy can get at the enemy.
         let reaches = self.yard_reaches(sim, yard, site);
         let Some(post) = self.naval_post(sim, yard, site) else { return };
         log::debug!("P{} shipyard site ({}, {}), reaches the enemy: {reaches}", self.player, site.x.to_int(), site.z.to_int());
         self.naval = Some(Naval { yard, site, reaches, post });
     }
 
-    /// A shipyard, when the sea reaches the enemy: soon when our land army cannot get at
+    /// A shipyard, when the navy has somewhere to be: soon when our land army cannot get at
     /// the enemy, else once the economy has grown (not on Easy).
     pub(crate) fn shipyard_task(&mut self, sim: &Sim, s: &Survey, b: &Unit, plan: &Plan) -> Option<Task> {
         let n = self.naval.clone()?;
         let yards = s.kinds.iter().filter(|&&k| k == Locomotion::Naval).count();
-        if !n.reaches || yards >= 3 || plan.pending[Role::Factory as usize] > 0 || !b.ai_build_options(sim.unit_type(b)).contains(&n.yard) {
+        // A persona at home at sea takes the yard wherever its builders can put one up, even
+        // where the sea cannot reach the enemy; the others build only where the navy can.
+        if (!n.reaches && !self.p.naval_first) || yards >= 3 || plan.pending[Role::Factory as usize] > 0 || !b.ai_build_options(sim.unit_type(b)).contains(&n.yard) {
             return None;
         }
         let types = s.factory_types.clone();

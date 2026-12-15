@@ -154,8 +154,8 @@ pub enum Persona {
     Tech,
     /// Takes to the air: an aircraft plant early, bombers and gunships.
     Air,
-    /// Takes to the sea where the sea reaches the enemy: shipyards early, a big fleet (on dry
-    /// land, it plays as Balanced).
+    /// Takes to the sea: shipyards early, a big fleet — a yard wherever its builders can put
+    /// one up, not only where the sea reaches the enemy (on dry land, it plays as Balanced).
     Naval,
     /// One of the others, drawn from the game's seed (every machine of a game draws the same).
     Random,
