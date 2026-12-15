@@ -100,6 +100,12 @@ it from the mod first, as it reads everything else the mod carries. The mod chec
 (`engine.ai_profiles`) and checks that a map's `aiprofile` names a file that is there, in the mod
 or in the game ([MOD_VALIDATION.md](MOD_VALIDATION.md)).
 
+To read a profile's effect without playing it, `ta-tools ai-profile <name>` resolves it against
+the game's units and prints the weight and limit each ends up with, with the names the profile
+holds that no unit answers to. `--difficulty` picks the plan (Easy, Normal, Hard), `--unit <name>`
+narrows to one unit, `--json` prints the report; with no name it lists the profiles the game
+carries.
+
 The format's reader is `crates/ta_data/src/ai_profile.rs`, tested against the install's own
 profiles; where the computers weigh and limit, in `crates/ta_ai`, is told in
 [ARCHITECTURE.md](ARCHITECTURE.md).

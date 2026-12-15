@@ -5,6 +5,7 @@ use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use ta_formats::hpi::HpiArchive;
 
+mod ai_profile;
 mod brand;
 mod i18n;
 mod inspect;
@@ -125,6 +126,25 @@ enum Cmd {
         /// Print every builder's build menu, one builder a line.
         #[arg(long)]
         menus: bool,
+    },
+    /// Resolve a retail AI profile (`ai/*.txt`, named by a map's `aiprofile`) against the game's
+    /// units and print the build weights and limits each computer player gets from it
+    ///
+    /// With no name, lists the profiles the mounted game has. Each profile holds a `plan` block
+    /// per difficulty (the game's Easy, Normal and Hard read the easy, medium and hard plans);
+    /// `--difficulty` picks one, `--unit` one unit, `--json` the report.
+    AiProfile {
+        /// The profile's name (e.g. `waterwrld`), as a map's `aiprofile` gives it.
+        name: Option<String>,
+        /// Which plan to resolve: the game's difficulties, as `soak` takes them.
+        #[arg(long, value_enum, default_value_t = Level::Normal)]
+        difficulty: Level,
+        /// Resolve just this unit (by name) and print its weight and limit.
+        #[arg(long)]
+        unit: Option<String>,
+        /// The report as JSON.
+        #[arg(long)]
+        json: bool,
     },
     /// List the game's files under a folder, each with the archive or folder it comes from
     Find {
@@ -919,6 +939,10 @@ fn main() -> Result<()> {
         }
         Cmd::Cob { path } => inspect::dump_script(&open_vfs()?.1, &path)?,
         Cmd::Data { unit, menus } => inspect::check_data(&open_vfs()?.1, unit.as_deref(), menus)?,
+        Cmd::AiProfile { name, difficulty, unit, json } => {
+            let plan = difficulty.difficulty().ai_profile_difficulty();
+            ai_profile::inspect(&open_vfs()?.1, name.as_deref(), plan, unit.as_deref(), json)?
+        }
         Cmd::SkinCatalogue { out } => {
             let reference = ta_data::skin_catalogue(&open_vfs()?.1);
             // Author guides must not silently replace a file the player has edited.
