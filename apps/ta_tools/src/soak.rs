@@ -1,4 +1,4 @@
-//! `ta-tools soak`: two computer players fight a battle on the game's data with the `--mod`s
+//! `ta-tools soak`: two to ten computer players fight a battle on the game's data with the `--mod`s
 //! mounted as the game mounts them, played as fast as the computer goes, and the battle told for a
 //! mod's makers: who won, each side's income, army, the units it built and those its menus offer
 //! that it never built (the mods' own above all), its factories' idle time, its shortages, and
@@ -28,11 +28,13 @@ pub struct Options {
     pub map: String,
     pub minutes: u64,
     pub sides: Vec<String>,
+    /// How many computer players (two to ten): the sides and personas go round them.
+    pub players: usize,
     pub difficulty: ta_ai::Difficulty,
     pub seed: u64,
-    /// The start positions by index into the map's list (none: the map's first two, its order).
+    /// The start positions by index into the map's list (none: the map's first ones, its order).
     pub starts: Vec<usize>,
-    /// The computer players' personas by name (none: Balanced each).
+    /// The computer players' personas by name, going round the players in order (none: Balanced each).
     pub persona: Vec<String>,
     pub json: bool,
     pub details: bool,
@@ -172,6 +174,7 @@ pub fn run(options: &Options) -> Result<i32> {
             })
     }
     anyhow::ensure!((1..=240).contains(&options.minutes), "--minutes: 1 to 240");
+    anyhow::ensure!((2..=10).contains(&options.players), "--players: 2 to 10");
     let install = crate::find_install()?;
     let given = crate::given_mods()?;
     let ids: Vec<String> = given.iter().map(|m| m.manifest.id.clone()).collect();
@@ -192,7 +195,10 @@ pub fn run(options: &Options) -> Result<i32> {
         seed: options.seed,
         difficulty: [options.difficulty; 2],
         starts: options.starts.clone(),
-        persona: [persona_of(&options.persona, 0)?, persona_of(&options.persona, 1)?],
+        players: options.players,
+        persona: (0..options.players)
+            .map(|i| persona_of(&options.persona, i % options.persona.len().max(1)))
+            .collect::<anyhow::Result<Vec<_>>>()?,
         ..Setup::default()
     };
     if !options.json {

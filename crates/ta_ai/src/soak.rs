@@ -55,8 +55,8 @@ pub struct Setup {
     pub seed: u64,
     /// The even players' difficulty, then the odd players'.
     pub difficulty: [Difficulty; 2],
-    /// The even players' persona, then the odd players'.
-    pub persona: [Persona; 2],
+    /// The players' personas, going round the players in order.
+    pub persona: Vec<Persona>,
     /// The even players' income and build power bonus, then the odd players'.
     pub bonus: [AiBonus; 2],
     /// Changes to every computer player's level parameters (`SkirmishAi::tweak`), in order.
@@ -89,7 +89,7 @@ impl Default for Setup {
             teams: false,
             seed: 7,
             difficulty: [Difficulty::Normal; 2],
-            persona: [Persona::Balanced; 2],
+            persona: vec![Persona::Balanced; 2],
             bonus: [AiBonus::Off; 2],
             tweaks: Vec::new(),
             give_way: false,
@@ -469,12 +469,37 @@ impl Battle {
             }
         }
         let levels: Vec<Difficulty> = (0..n).map(|i| setup.difficulty[i % 2]).collect();
-        let personas: Vec<Persona> = (0..n).map(|i| setup.persona[i % 2]).collect();
+        let personas: Vec<Persona> = (0..n).map(|i| setup.persona[i % setup.persona.len().max(1)]).collect();
         let bonuses: Vec<AiBonus> = (0..n).map(|i| setup.bonus[i % 2]).collect();
         for (i, &more) in bonuses.iter().enumerate() {
             sim.set_ai_bonus(i as u8, more);
         }
         let mut ais: Vec<SkirmishAi> = (0..n).map(|i| SkirmishAi::with_persona(i as u8, &sim, levels[i], personas[i])).collect();
+        // (The map's AI profile, applied as the game applies it: its weights scale what the
+        // computers build, its limits cap how many of a unit may stand, and a sea-centric name
+        // — SeaBattle, Waterwrld — marks the navy as the war.)
+        let profile_name = info.schemas.first().map(|s| s.ai_profile.trim().to_ascii_lowercase()).unwrap_or_default();
+        let profile = if profile_name.is_empty() {
+            None
+        } else {
+            match vfs.read_opt(&format!("ai/{profile_name}.txt")).map(String::from_utf8) {
+                Some(Ok(text)) => Some(ta_data::ai_profile::AiProfile::parse(&text)),
+                _ => {
+                    log::warn!("AI profile '{profile_name}' not readable (ai/{profile_name}.txt): the computers keep the default weights and limits");
+                    None
+                }
+            }
+        };
+        let profile_units = ta_data::ai_profile::ProfileUnits {
+            names: types.types.iter().map(|t| t.def.name.as_str()).collect(),
+            categories: types.types.iter().map(|t| t.def.category.as_str()).collect(),
+        };
+        for (i, ai) in ais.iter_mut().enumerate() {
+            if let Some(profile) = &profile {
+                ai.apply_profile(&profile.tables(levels[i].ai_profile_difficulty(), &profile_units));
+            }
+            ai.set_navy_map(ta_data::ai_profile::is_sea(&profile_name));
+        }
         for (k, v) in &setup.tweaks {
             for ai in &mut ais {
                 if !ai.tweak(k.trim(), *v) {

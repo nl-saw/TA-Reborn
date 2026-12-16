@@ -109,6 +109,13 @@ pub struct ProfileUnits<'a> {
     pub categories: Vec<&'a str>,
 }
 
+/// Whether a profile's name marks a sea-centric map (SeaBattle, Waterwrld), where the navy
+/// is the war: the computers' yard gates look past where the sea reaches there and keep room
+/// for more yards than a land-war map allows.
+pub fn is_sea(name: &str) -> bool {
+    matches!(name.trim().to_ascii_lowercase().as_str(), "seabattle" | "waterwrld")
+}
+
 /// What a profile resolves to, per unit (in [`ProfileUnits`]' order): the build weight (0..=100,
 /// default 100) and the build limit (-1 unlimited, 0 banned, n = at most n standing; default
 /// -1). Units the profile does not name keep the defaults, as in retail.

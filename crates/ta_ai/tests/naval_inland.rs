@@ -3,8 +3,14 @@
 //! Shore to Shore's starts are all near a hundred cells from the nearest water, so a shipyard
 //! site search that stops at a fixed distance from home finds nothing and the persona never
 //! takes to the sea. The Naval persona searches as far as an eighth of the map's diagonal and
-//! takes the yard wherever its builders can put one up; the Balanced persona, which builds yards
-//! only where warships can get within gun range of an enemy base, still builds none here.
+//! takes the yard wherever its builders can put one up.
+//!
+//! And a sea-centric map takes the yard for every persona: Shore to Shore's retail AI profile is
+//! SeaBattle, and on a sea map the yard gate falls back on where the builders can put one up
+//! rather than on whether warships can get at the enemy base from there — so the Balanced
+//! persona takes the sea here too. (Where the navy cannot get at the enemy and the map is not
+//! sea-centric, the gate still holds the yard back; no retail map pairs that geography with a
+//! non-sea profile, so no test pins that case down.)
 
 use ta_ai::soak::{Battle, Setup};
 use ta_ai::Persona;
@@ -32,7 +38,7 @@ fn yard_minute(install: &ta_vfs::install::TaInstall, persona: Persona) -> Option
     let minutes = 12;
     let setup = Setup {
         map: "Shore to Shore".into(),
-        persona: [persona, persona],
+        persona: vec![persona; 2],
         ..Setup::default()
     };
     let mut print = |line: &str| println!("{line}");
@@ -60,11 +66,16 @@ fn naval_takes_the_sea_from_an_inland_start() {
     assert!(minute <= 10, "the yard should stand well inside the battle (minute {minute})");
 }
 
+/// A sea-centric map takes the yard for every persona: the gate falls back on where the builders
+/// can put one up, so the Balanced persona takes the sea from an inland start too.
 #[test]
-fn balanced_stays_ashore() {
+fn a_sea_map_takes_the_sea_for_balanced() {
     let Ok(install) = ta_vfs::install::discover(None) else {
         eprintln!("TA install not found; skipping");
         return;
     };
-    assert!(yard_minute(&install, Persona::Balanced).is_none(), "the Balanced persona builds no yard where no warship can reach an enemy base");
+    let Some(minute) = yard_minute(&install, Persona::Balanced) else {
+        panic!("the Balanced persona builds a shipyard on Shore to Shore, a sea-centric map whose starts sit near a hundred cells inland");
+    };
+    assert!(minute <= 10, "the yard should stand well inside the battle (minute {minute})");
 }

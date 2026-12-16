@@ -610,7 +610,9 @@ impl SkirmishAi {
         if pending(Role::Factory) == 0 && !s.factory_types.is_empty() && s.count[Role::Factory as usize] < self.p.max_factories && !commander {
             let types = s.factory_types.clone();
             let crossing = types.iter().any(|&f| !matches!(self.info[f].kind, Locomotion::Air | Locomotion::Naval) && self.factory_reaches(sim, f));
-            let by_sea = self.naval.as_ref().is_some_and(|n| n.reaches);
+            // (A dead-ended navy is no navy: it reaches the enemy but cannot get at it, so the
+            // crossing plant is not held back waiting on a fleet that is going nowhere.)
+            let by_sea = !self.navy_dead_end && self.naval.as_ref().is_some_and(|n| n.reaches);
             let (minute, income) = if by_sea { (7, 10) } else { (4, 5) };
             if !crossing && s.minutes >= minute && s.m_inc >= fx(income) && let Some(t) = self.crossing_factory_task(sim, s, b, &opts, plan) {
                 return Some(t);
@@ -2339,7 +2341,16 @@ impl SkirmishAi {
     pub(crate) fn pick_combat(&mut self, sim: &Sim, s: &Survey, factory: usize, opts: &[usize]) -> Option<usize> {
         let air = self.info[factory].kind == Locomotion::Air;
         let naval = self.info[factory].kind == Locomotion::Naval;
-        if !air && !self.factory_reaches(sim, factory) && s.army.len() >= 12 {
+        // The navy is dead-ended: no more warships (the yards idle, the metal turns to the army
+        // and to units that cross the water).
+        if naval && self.navy_dead_end {
+            return None;
+        }
+        // (At sea the war is the navy's: a shipyard that cannot reach a submerged base is not
+        // stranded, it is at work. The island guard below is for factories whose units can never
+        // leave their island, not for hulls the whole sea belongs to.)
+        let at_sea = naval && !s.factory_types.iter().any(|&f| self.info[f].kind == Locomotion::Ground && self.factory_reaches(sim, f));
+        if !air && !at_sea && !self.factory_reaches(sim, factory) && s.army.len() >= 12 {
             // An island: a home guard is all these units can do, unless transports carry
             // them across (as many as they can keep up with).
             let stranded = s.army.iter().filter(|u| self.stranded(u)).count();

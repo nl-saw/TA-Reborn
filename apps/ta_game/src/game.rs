@@ -1027,6 +1027,10 @@ impl Game {
                         }
                         ai.apply_profile(&tables);
                     }
+                    // (A sea-centric map: the navy is the war there.)
+                    if ta_data::ai_profile::is_sea(&profile_name) {
+                        ai.set_navy_map(true);
+                    }
                     // (A Conquest battle's enemies hear of our aircraft a little before they come.)
                     if let Some((_, tick)) = aircraft_warning.filter(|&(me, _)| sim.is_enemy(i as u8, me)) {
                         ai.expect_aircraft(tick);

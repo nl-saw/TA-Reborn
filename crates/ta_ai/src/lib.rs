@@ -790,8 +790,31 @@ pub struct SkirmishAi {
     naval: Option<navy::Naval>,
     naval_checked: u64,
     naval_tries: u8,
+    /// When the yard's reach was last looked at again (the plan's was judged once, at the
+    /// start), and when a yard gate last said why not.
+    yard_checked: u64,
+    yard_traced: u64,
+    /// The tick the shipyard siting last started failing without a break (0: not failing): a
+    /// site that stays blocked widens its own search over time, and the spot goes on the failed
+    /// list for the three minutes that keeps them.
+    site_stuck: u64,
+    /// A sea-centric map (SeaBattle, Waterwrld): the navy is the war, so the yard gates look
+    /// past where the sea reaches and keep room for more yards than a land-war map allows.
+    navy_map: bool,
     /// Ships out on a strike, and when the last one set out.
     fleet: Vec<UnitId>,
+    /// A navy stood at some point: the yard gate's regrow trigger is for a side that lost its
+    /// navy, not for one that never had it (at the start every side is navy-less, and the gate
+    /// must not open for them into a race of yards while the first warships are still building).
+    navy_seen: bool,
+    /// Failed fleet actions in a row — repelled off a stronger defence, or held in one place
+    /// shooting at what it cannot hit. Progress at the fleet resets the streak; long enough a
+    /// streak and the navy is called dead-ended.
+    fleet_setbacks: u32,
+    /// The navy is dead-ended: it cannot get at what the enemy has, so no more yards or warships
+    /// go up and the metal turns to units that cross the water instead (a sea-centric map keeps
+    /// its navy whatever, for there is nothing else to turn to).
+    navy_dead_end: bool,
     /// Where each of our factories that build only standing is parked to build (`mobile.rs`).
     factory_posts: Vec<mobile::FactoryPost>,
     last_fleet_attack: u64,
@@ -1366,7 +1389,14 @@ impl SkirmishAi {
             naval: None,
             naval_checked: 0,
             naval_tries: 0,
+            yard_checked: 0,
+            yard_traced: 0,
+            site_stuck: 0,
+            navy_map: false,
             fleet: Vec::new(),
+            navy_seen: false,
+            fleet_setbacks: 0,
+            navy_dead_end: false,
             factory_posts: Vec::new(),
             last_fleet_attack: 0,
             fleet_repelled: (0, 0),
@@ -1399,6 +1429,13 @@ impl SkirmishAi {
         self.weights[..n].copy_from_slice(&tables.weights[..n]);
         let n = self.limits.len().min(tables.limits.len());
         self.limits[..n].copy_from_slice(&tables.limits[..n]);
+    }
+
+    /// Marks a sea-centric map (the map's AI profile names SeaBattle or Waterwrld): the navy is
+    /// the war there, so the yard gates look past where the sea reaches and keep room for more
+    /// yards than the three a land-war map allows.
+    pub fn set_navy_map(&mut self, on: bool) {
+        self.navy_map = on;
     }
 
     /// Whether the profile lets this unit be built: its weight above zero and its limit (how

@@ -102,7 +102,7 @@ fn setup() -> Setup {
         teams: std::env::var("TA_TEST_TEAMS").is_ok(),
         seed: std::env::var("TA_TEST_SEED").ok().and_then(|v| v.parse().ok()).unwrap_or(7),
         difficulty: [first, difficulty("TA_TEST_DIFFICULTY2").unwrap_or(first)],
-        persona: [first_persona, persona("TA_TEST_PERSONA2").unwrap_or(first_persona)],
+        persona: vec![first_persona, persona("TA_TEST_PERSONA2").unwrap_or(first_persona)],
         bonus: [first_bonus, bonus("TA_TEST_BONUS2").unwrap_or(first_bonus)],
         tweaks,
         // `TA_TEST_GIVE_WAY=1`: units give way (the skirmish rule; off by default here, so the
