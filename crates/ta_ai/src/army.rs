@@ -540,7 +540,9 @@ impl SkirmishAi {
     pub(crate) fn pick_target(&self, sim: &Sim, army: &[&Unit]) -> Option<FxVec3> {
         let probe = army.iter().max_by_key(|u| (self.info[u.type_id].cost, u.id.slot))?;
         let strength: i64 = army.iter().map(|u| self.info[u.type_id].cost).sum();
-        let forced = army.len() >= self.p.army_cap * 3 / 4;
+        // (Three-quarters of the cap, or the floor alone: with the cap raised to hundreds,
+        // the cap's share alone would wait for an army no battle lives to see.)
+        let forced = army.len() >= self.p.army_cap * 3 / 4 || army.len() >= self.p.forced_attack_floor;
         self.priority_target(sim, self.base, probe)
             .or_else(|| self.weak_target(sim, self.base, probe, strength, forced))
             .or_else(|| if forced || self.enemy_buildings.is_empty() { self.nearest_target(sim, self.base, probe) } else { None })

@@ -31,6 +31,11 @@ const NAVAL_TRIES: u8 = 3;
 /// feeding it: three, so a navy having one bad day does not end it.
 const NAVY_DEAD_END_SETBACKS: u32 = 3;
 
+/// Minutes a yard may stand where the sea cannot reach the enemy with its fleet taking no
+/// action before the quiet counts as a setback: a fleet that never engages produces no
+/// setbacks of its own, and without this the yard would stand idle for the battle.
+const NAVAL_QUIET_MINUTES: u64 = 15;
+
 impl SkirmishAi {
     /// Cells within which a ship with this gun range must get to a target to hit it (a ring
     /// of cells reaches out diagonally, so a little less than range / 16).
@@ -225,6 +230,12 @@ impl SkirmishAi {
     pub(crate) fn shipyard_task(&mut self, sim: &Sim, s: &Survey, b: &Unit, plan: &Plan) -> Option<Task> {
         let mut n = self.naval.clone()?;
         let yards = s.kinds.iter().filter(|&&k| k == Locomotion::Naval).count();
+        // When the yard went up, for the quiet setback below.
+        if yards >= 1 {
+            self.yard_up_minute.get_or_insert(s.minutes);
+        } else {
+            self.yard_up_minute = None;
+        }
         // The navy is dead-ended: it cannot get at what the enemy has, so no more yards go up.
         if self.navy_dead_end {
             if self.yard_note_due(s) {
@@ -245,6 +256,14 @@ impl SkirmishAi {
                     saved.reaches = reaches;
                 }
             }
+        }
+        // A yard standing where the sea cannot reach the enemy: its fleet waits off the yard
+        // for something to hunt. A fleet that never engages produces no setbacks of its own,
+        // so the quiet counts as one: three quiet periods and the dead-end retires the navy
+        // instead of the yard standing idle for the battle.
+        if yards >= 1 && !n.reaches && self.yard_up_minute.is_some_and(|up| s.minutes >= up + NAVAL_QUIET_MINUTES) && s.minutes >= self.yard_quiet_noted + NAVAL_QUIET_MINUTES {
+            self.yard_quiet_noted = s.minutes;
+            self.note_navy_setback(s, "yard stranded: its fleet never engaged");
         }
         // A persona at home at sea takes the yard wherever its builders can put one up, even
         // where the sea cannot reach the enemy; the others build only where the navy can. A land

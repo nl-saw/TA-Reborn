@@ -235,6 +235,9 @@ struct Params {
     strike_group: usize,
     /// Combat units at most (more only slows the game down).
     army_cap: usize,
+    /// Army size that commits a wave on its own, whatever the cap: with the cap raised to
+    /// hundreds, three-quarters of it alone would wait for an army no battle lives to see.
+    forced_attack_floor: usize,
     /// Least time between two units from one factory (a slower hand on Easy).
     produce_gap: u64,
     /// Pick combat units from the best few (else from everything on offer).
@@ -329,6 +332,7 @@ impl Params {
                 silos: 0,
                 strike_group: 5,
                 army_cap: 800,
+                forced_attack_floor: 18,
                 produce_gap: 45 * SECOND,
                 choose_best: false,
                 efficient: false,
@@ -384,6 +388,7 @@ impl Params {
                 silos: 1,
                 strike_group: 4,
                 army_cap: 1000,
+                forced_attack_floor: 90,
                 produce_gap: 0,
                 choose_best: true,
                 efficient: false,
@@ -439,6 +444,7 @@ impl Params {
                 silos: 2,
                 strike_group: 4,
                 army_cap: 1200,
+                forced_attack_floor: 120,
                 produce_gap: 0,
                 choose_best: true,
                 efficient: true,
@@ -815,6 +821,11 @@ pub struct SkirmishAi {
     /// go up and the metal turns to units that cross the water instead (a sea-centric map keeps
     /// its navy whatever, for there is nothing else to turn to).
     navy_dead_end: bool,
+    /// Minute the standing shipyard went up (None with no yard standing): for the quiet
+    /// setback of a yard whose fleet never engages.
+    yard_up_minute: Option<u64>,
+    /// Minute of the last quiet setback noted (the throttle between them).
+    yard_quiet_noted: u64,
     /// Where each of our factories that build only standing is parked to build (`mobile.rs`).
     factory_posts: Vec<mobile::FactoryPost>,
     last_fleet_attack: u64,
@@ -903,6 +914,10 @@ struct Survey<'a> {
     aa_units: usize,
     adv_factory: bool,
     adv_factory_done: bool,
+    /// The naval side's own advanced factories (the latch and the count), apart from the
+    /// land's: a land advanced factory does not lock the navy out of its own advanced yard.
+    adv_factory_naval: bool,
+    adv_factories_naval: usize,
     /// The highest tier of our factories, finished or not (`SkirmishAi::factory_tier`).
     factory_tier: u8,
     factory_types: Vec<usize>,
@@ -1123,8 +1138,9 @@ impl SkirmishAi {
 
     /// Changes one of the level's parameters (for experiments such as the ladder's
     /// `TA_LADDER_A_TWEAKS`): `micro`, `efficient`, `towers`, `choose_best` (0 or 1),
-    /// `army_cap`, `max_makers`, `max_factories`, `silos`, `anti_nukes`, `strike_group`,
-    /// `builders_cap`, `wave_base`, `wave_growth`, `wave_cooldown` (seconds), `army_ratio`,
+    /// `army_cap`, `forced_attack_floor`, `max_makers`, `max_factories`, `silos`,
+    /// `anti_nukes`, `strike_group`, `builders_cap`, `wave_base`, `wave_growth`,
+    /// `wave_cooldown` (seconds), `army_ratio`,
     /// `reach_pct`, `tech_minute`, `expanders`, `upgrades`, `power_plants`, `extra_towers`,
     /// `transports`, `nuke_minute`, `air_doctrine` (0 or 1), `anti_minute`, `long_guns`,
     /// `long_gun_minute`, `experimentals`, `experimental_minute`, `heavy_towers`,
@@ -1139,6 +1155,7 @@ impl SkirmishAi {
             "towers" => p.towers = value != 0,
             "choose_best" => p.choose_best = value != 0,
             "army_cap" => p.army_cap = n,
+            "forced_attack_floor" => p.forced_attack_floor = n,
             "max_makers" => p.max_makers = n,
             "max_factories" => p.max_factories = n,
             "silos" => p.silos = n,
@@ -1397,6 +1414,8 @@ impl SkirmishAi {
             navy_seen: false,
             fleet_setbacks: 0,
             navy_dead_end: false,
+            yard_up_minute: None,
+            yard_quiet_noted: 0,
             factory_posts: Vec::new(),
             last_fleet_attack: 0,
             fleet_repelled: (0, 0),
@@ -1576,6 +1595,8 @@ impl SkirmishAi {
             aa_units: 0,
             adv_factory: false,
             adv_factory_done: false,
+            adv_factory_naval: false,
+            adv_factories_naval: 0,
             factory_tier: 0,
             factory_types: Vec::new(),
             kinds: Vec::new(),
@@ -1686,6 +1707,10 @@ impl SkirmishAi {
                     s.adv_factories += adv as usize;
                     s.adv_factory |= adv;
                     s.adv_factory_done |= adv && done;
+                    if i.kind == Locomotion::Naval && self.adv_yard(sim, u.type_id) {
+                        s.adv_factory_naval = true;
+                        s.adv_factories_naval += 1;
+                    }
                     s.factory_tier = s.factory_tier.max(self.factory_tier(sim, u.type_id));
                     s.factory_types.push(u.type_id);
                     s.kinds.push(i.kind);
@@ -1750,6 +1775,21 @@ impl SkirmishAi {
             && sim.types.get(type_id).ai_build_options.iter().any(|&o| {
                 let i = &self.info[o];
                 i.role == Role::Builder && i.tech >= 2 && (i.builds_energy || i.builds_mex)
+            })
+    }
+
+    /// The naval side's advanced yard: a shipyard whose menu holds a tech 2 constructor (TA's
+    /// advanced construction subs, ARMACSUB/CORACSUB; the basic yards' constructors,
+    /// ARMCS/CORCS, are tech 1). `advanced_factory` asks the same but also that the
+    /// constructor build energy or metal, and TA's naval ones build none a `Generator`-roled
+    /// plant counts (their builds are yards, sonar and underwater power), so it never sees
+    /// them.
+    fn adv_yard(&self, sim: &Sim, type_id: usize) -> bool {
+        self.info[type_id].role == Role::Factory
+            && self.info[type_id].kind == Locomotion::Naval
+            && sim.types.get(type_id).ai_build_options.iter().any(|&o| {
+                let i = &self.info[o];
+                i.role == Role::Builder && i.tech >= 2
             })
     }
 

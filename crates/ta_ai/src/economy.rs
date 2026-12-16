@@ -643,13 +643,18 @@ impl SkirmishAi {
         // (Where a factory of ours upgrades into the next tier, it is upgraded instead:
         // `run_upgrades_in_place`.)
         let climbs = self.climbs_by_upgrading(sim, s);
-        if !t2 && !s.adv_factory && !plan.tech && tech_economy && !climbs && let Some(t) = self.adv_factory_task(sim, s, b, &opts, plan) {
+        // (The latch is per kind: the land's advanced factory does not lock the naval side
+        // out of its own advanced yard — the navy's is its whole point.)
+        let adv_latched = if naval { s.adv_factory_naval } else { s.adv_factory };
+        if !t2 && !adv_latched && !plan.tech && tech_economy && !climbs && let Some(t) = self.adv_factory_task(sim, s, b, &opts, plan) {
             plan.tech = true;
             return Some(t);
         }
         // More advanced factories as the economy grows: what turns out the top tier's army (the
         // first's kind again, or another).
-        let more = s.adv_factories < self.adv_factories_wanted(s);
+        // (The naval side's own count: one advanced yard is all the navy wants, whatever the
+        // land's count against the shared wanted number.)
+        let more = if naval { s.adv_factories_naval < 1 } else { s.adv_factories < self.adv_factories_wanted(s) };
         if !t2 && s.adv_factory_done && !plan.tech && (more || self.toward_experimentals(sim, s)) && tech_economy && let Some(t) = self.more_adv_factory_task(sim, s, b, &opts, plan, more) {
             plan.tech = true;
             return Some(t);
@@ -1355,7 +1360,17 @@ impl SkirmishAi {
     }
 
     pub(crate) fn adv_factory_task(&mut self, sim: &Sim, s: &Survey, b: &Unit, opts: &[usize], plan: &Plan) -> Option<Task> {
-        let cands: Vec<usize> = opts.iter().copied().filter(|&o| self.advanced_factory(sim, o)).collect();
+        // (The naval side's own advanced yard: TA's advanced construction subs are tech 2 but
+        // build no energy or metal plant, so `advanced_factory` never sees them; a shipyard
+        // whose menu holds a tech 2 constructor is the navy's advanced yard.)
+        let naval = self.info[b.type_id].kind == Locomotion::Naval;
+        // (A dead-ended navy builds no more: its advanced yard would stand idle for the battle,
+        // the fleet having found nothing to shoot.)
+        if naval && self.navy_dead_end {
+            return None;
+        }
+        let adv_like = |o: usize| self.advanced_factory(sim, o) || (naval && self.adv_yard(sim, o));
+        let cands: Vec<usize> = opts.iter().copied().filter(|&o| adv_like(o)).collect();
         self.tech_factory_task(sim, s, b, cands, plan)
     }
 
@@ -1364,11 +1379,19 @@ impl SkirmishAi {
     /// construction kbot puts up), one that does; else, when `more` (the economy wants more of
     /// them), one as the first was chosen.
     pub(crate) fn more_adv_factory_task(&mut self, sim: &Sim, s: &Survey, b: &Unit, opts: &[usize], plan: &Plan, more: bool) -> Option<Task> {
-        let cands: Vec<usize> = opts.iter().copied().filter(|&o| self.advanced_factory(sim, o)).collect();
-        let toward = self.toward_experimentals(sim, s);
         // (Where a factory of ours upgrades into the one wanted, it is upgraded instead:
-        // `run_upgrades_in_place`. Built new only where none does.)
-        let upgrades_into = |want: &dyn Fn(usize) -> bool| s.factories.iter().any(|f| sim.next_upgrade(f).is_some_and(|to| want(to)));
+        // `run_upgrades_in_place`. Built new only where none does. For a naval builder the
+        // question is its own side's yards: a land plant climbing does not spare the navy
+        // its advanced yard.)
+        let naval = self.info[b.type_id].kind == Locomotion::Naval;
+        // (A dead-ended navy builds no more, the first yard or another.)
+        if naval && self.navy_dead_end {
+            return None;
+        }
+        let adv_like = |o: usize| self.advanced_factory(sim, o) || (naval && self.adv_yard(sim, o));
+        let cands: Vec<usize> = opts.iter().copied().filter(|&o| adv_like(o)).collect();
+        let toward = self.toward_experimentals(sim, s);
+        let upgrades_into = |want: &dyn Fn(usize) -> bool| s.factories.iter().any(|f| (!naval || self.info[f.type_id].kind == Locomotion::Naval) && sim.next_upgrade(f).is_some_and(|to| want(to)));
         if toward && upgrades_into(&|to| self.leads_to_experimentals(sim, to)) {
             return None;
         }
@@ -1382,7 +1405,7 @@ impl SkirmishAi {
                 return None;
             }
         }
-        if !more || upgrades_into(&|to| self.advanced_factory(sim, to)) {
+        if !more || upgrades_into(&|to| adv_like(to)) {
             return None;
         }
         self.tech_factory_task(sim, s, b, cands, plan)
@@ -1931,16 +1954,20 @@ impl SkirmishAi {
             && !s.army.iter().any(|u| u.pos.within_xz(self.base, fx(1500)) && matches!(self.info[u.type_id].kind, Locomotion::Ground | Locomotion::Hover));
         let mut planes = s.planes.len() + s.own.iter().filter(|u| !u.is_complete() && u.factory.is_some() && self.info[u.type_id].kind == Locomotion::Air).count();
         // Warships, finished or in production.
-        let fleet_cap = if self.difficulty == Difficulty::Easy { 4 } else { (6 + s.minutes as usize / 2).min(24) } + self.p.more_ships;
+        let fleet_cap = if self.difficulty == Difficulty::Easy { 8 } else { (6 + s.minutes as usize / 2).min(24) } + self.p.more_ships;
         let mut fleet = s.own.iter().filter(|u| self.info[u.type_id].kind == Locomotion::Naval && self.info[u.type_id].role == Role::Combat).count();
-        // Naval constructors for the free deposits under water.
+        // Naval constructors, in two kinds: the construction ship (tech 1) is the navy's door
+        // to its advanced yard — one while a yard stands and the battle goes on, whatever the
+        // sea floor holds; the advanced construction subs (tech 2) work the free deposits under
+        // water, as many as the submerged metal wants.
         let sea = sim.world.sea_level;
         let wet = self.deposits.iter().filter(|d| d.owner.is_none() && sim.world.height_at(d.pos.x, d.pos.z) < sea).count();
-        let want_boats = if wet >= 3 { 1 + (wet >= 8 && self.difficulty != Difficulty::Easy) as usize + (wet >= 20 && s.minutes >= 6) as usize } else { 0 };
+        let want_boats = if wet >= 1 { 1 + (wet >= 8 && self.difficulty != Difficulty::Easy) as usize + (wet >= 20 && s.minutes >= 6) as usize } else { 0 };
         // Battle handling keeps one at sea to mend the fleet.
         let warships = s.army.iter().filter(|u| self.info[u.type_id].kind == Locomotion::Naval).count();
         let want_boats = want_boats.max((self.p.micro && warships >= 3) as usize);
-        let mut boats = s.own.iter().filter(|u| self.info[u.type_id].kind == Locomotion::Naval && self.info[u.type_id].role == Role::Builder).count();
+        let mut cons = s.own.iter().filter(|u| self.info[u.type_id].kind == Locomotion::Naval && self.info[u.type_id].role == Role::Builder && self.info[u.type_id].tech < 2).count();
+        let mut boats = s.own.iter().filter(|u| self.info[u.type_id].kind == Locomotion::Naval && self.info[u.type_id].role == Role::Builder && self.info[u.type_id].tech >= 2).count();
         let rally = self.rally;
         let me = self.player;
         // Combat units, finished or in production.
@@ -2031,6 +2058,11 @@ impl SkirmishAi {
             // and Gimp, from the advanced vehicle plants and Core's advanced kbot lab.)
             let ships = self.launches_ships(sim, f.type_id);
             let opts: Vec<usize> = sim.unit_type(f).ai_build_options.iter().copied().filter(|&o| sim.is_allowed(o) && self.build_allowed(s, o) && (ships || self.info[o].kind != Locomotion::Naval)).collect();
+            // (What stands at its plan limit but within a quarter over it: held back while
+            // the menu has room, turned out when the whole menu stands blocked, so the
+            // factory does not idle for the battle. The over-limit units die in combat and
+            // their counts fall back under.)
+            let overflow: Vec<usize> = sim.unit_type(f).ai_build_options.iter().copied().filter(|&o| sim.is_allowed(o) && self.weight(o) > 0 && (ships || self.info[o].kind != Locomotion::Naval) && self.limits[o] > 0 && s.type_counts[o] >= self.limits[o] as usize && s.type_counts[o] < self.limits[o] as usize + (self.limits[o] as usize / 4).max(2)).collect();
             // Constructors: the fastest worker that builds extractors and power.
             let builder = |tech: u8| {
                 opts.iter()
@@ -2043,8 +2075,18 @@ impl SkirmishAi {
             };
             let air = fi.kind == Locomotion::Air;
             if fi.kind == Locomotion::Naval {
-                if boats < want_boats && (boats == 0 || fleet >= 2) {
-                    let boat = opts.iter().copied().filter(|&o| self.info[o].role == Role::Builder && self.info[o].kind == Locomotion::Naval).max_by_key(|&o| (self.weighted_work(o), Reverse(o)));
+                // The construction ship first: it is what puts up the navy's advanced yard.
+                if cons < 1 && enemies_left {
+                    let ship = opts.iter().copied().filter(|&o| self.info[o].role == Role::Builder && self.info[o].kind == Locomotion::Naval && self.info[o].tech < 2).max_by_key(|&o| (self.weighted_work(o), Reverse(o)));
+                    if let Some(t) = ship {
+                        cons += 1;
+                        out.push(Command::Produce { player: me, factory: f.id, type_id: t, count: 1 });
+                        continue;
+                    }
+                }
+                // Then the advanced construction subs for the underwater economy.
+                if boats < want_boats && (boats + cons == 0 || fleet >= 2) {
+                    let boat = opts.iter().copied().filter(|&o| self.info[o].role == Role::Builder && self.info[o].kind == Locomotion::Naval && self.info[o].tech >= 2).max_by_key(|&o| (self.weighted_work(o), Reverse(o)));
                     if let Some(t) = boat {
                         boats += 1;
                         out.push(Command::Produce { player: me, factory: f.id, type_id: t, count: 1 });
@@ -2055,7 +2097,11 @@ impl SkirmishAi {
                 if fleet >= fleet_cap || army >= self.p.army_cap || !enemies_left {
                     continue;
                 }
-                let Some(t) = self.priority_build(sim, &opts).or_else(|| self.pick_combat(sim, s, f.type_id, &opts)) else { continue };
+                let mut t = self.priority_build(sim, &opts).or_else(|| self.pick_combat(sim, s, f.type_id, &opts));
+                if t.is_none() && !overflow.is_empty() {
+                    t = self.pick_combat(sim, s, f.type_id, &overflow);
+                }
+                let Some(t) = t else { continue };
                 fleet += 1;
                 army += 1;
                 if self.p.produce_gap > 0 {
@@ -2163,6 +2209,9 @@ impl SkirmishAi {
                     continue;
                 }
                 choice = self.priority_build(sim, &opts).or_else(|| self.pick_combat(sim, s, f.type_id, &opts));
+                if choice.is_none() && !overflow.is_empty() {
+                    choice = self.pick_combat(sim, s, f.type_id, &overflow);
+                }
                 if fi.experimental_factory && choice.is_none() && s.now % MINUTE < THINK_TICKS {
                     log::debug!("{} min: P{me}'s {} builds nothing (reaches {}, army {}, income {})", s.minutes, sim.unit_type(f).name, self.factory_reaches(sim, f.type_id), s.army.len(), s.m_inc.to_int());
                 }
@@ -2376,6 +2425,19 @@ impl SkirmishAi {
                 // (In an island war, bombers above all: the Commander is their target.)
                 let bomber_weight = if i.bomber { if self.p.air_doctrine && self.island { 4 } else { 2 } } else { 1 };
                 let score = if self.p.efficient && matches!(i.kind, Locomotion::Ground | Locomotion::Hover) { i.efficiency } else { i.value * bomber_weight };
+                // Spread across the menu: what stands near its plan limit scores lower, so
+                // the factory turns out what still has room instead of filling one type
+                // until the whole menu stands blocked (the limit still hard-blocks at it;
+                // this only orders). The root keeps a near-limit signature unit in the
+                // running rather than dropping it out.
+                let headroom = if self.limits[o] < 0 {
+                    100
+                } else if self.limits[o] == 0 {
+                    0
+                } else {
+                    (self.limits[o] as usize).saturating_sub(s.type_counts[o]).clamp(1, self.limits[o] as usize) * 100 / self.limits[o] as usize
+                };
+                let score = score.saturating_mul((headroom as u64).isqrt() as i64) / 10;
                 // The profile's weight scales the score, as retail multiplies a unit's build
                 // score by it (a zero weight never reaches here: the gate keeps it out).
                 (score.saturating_mul(self.weight(o)) / 100, o)
