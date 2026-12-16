@@ -921,10 +921,14 @@ GOG/Steam install ──ta_vfs──► bytes ──ta_formats──► parsed f
   camera in a battle (`State::players_view`: not a staged scene's, a film's, the highlights' or
   photo mode's) zooms out only until the whole map is in view (`zoom_out_limit`; on the largest
   maps 0.08 pixels a unit on a window 1,080 high, scaled with the window's height, so every
-  screen takes in as much), and zoomed out over more than half the map in a direction its focus
-  keeps away from that direction's edges, at the middle once the view takes in all of it
+  screen takes in as much). Zooming out over more than half the map in a direction draws its
+  focus away from that direction's edges, to the middle once the view takes in all of it
   (`view_margins`: the view's extent at the focus turned with the yaw, not foreshortened by the
-  pitch), so the map fills the view rather than the dark beyond it.
+  pitch), so the map fills the view rather than the dark beyond it. Where the player puts the
+  view (`Game::view_placed`: scrolled, looked at on the minimap, zoomed in on, a bookmark) it
+  stays, the edges and corners included, until the next zoom out glides it back in
+  (`hold_view`); the game's own moves (a jump to a unit or an alert, a unit followed, the action
+  camera, the result's glide) keep to those margins.
 * **Pass order**: (ray tracing: acceleration structures) →
   (the relief's shadows, when the light moved or heights changed) → (ray tracing: depth prepass, trace and blur) → shadow map → (ray tracing) the 3D features' shadow map → (perspective) cloud shadow map and contact occlusion map
   around the view → particle simulation (compute) → (perspective, water in view) the
@@ -1853,6 +1857,12 @@ GOG/Steam install ──ta_vfs──► bytes ──ta_formats──► parsed f
   billows drifting slowly with a slower murk under them, band-limited by the pixel footprint as
   the sky's clouds are, lit faintly from above, shaded under the map's edges, a dull glow between
   them on a lava world, merging far out into an even dark that lies along the horizon as a bank.
+  Rain, snow and a lava world's embers stop at the map's edges there (`weather_band` in
+  effects_ambient.rs), and go on over the land beyond where it is drawn (the frame's `liquid.w`),
+  coming down on it as it lies: `Renderer::land_beyond` gives its height, the extended ground's
+  `skirt_height` worked out again on the processor (`land_beyond.rs`; a test on the graphics card
+  holds the two together). The shaders' own ground map ends at the edges: what fades out as it
+  meets the ground allows for lower land beyond them (`above_ground` in common.wgsl).
   The battlefield stands out, as in Supreme Commander; zoomed out, the land beyond had filled
   most of the screen, shimmering. A metal or urban world's far land is blocks of plating
   and the moon's a field of craters (its regolith's detail map enlarged), lit by the sun

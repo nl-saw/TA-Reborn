@@ -56,6 +56,7 @@ pub mod gpu;
 pub mod gpu_particles;
 pub mod heat;
 pub mod icons;
+mod land_beyond;
 pub mod lights;
 pub mod map_preview;
 pub mod model;
@@ -218,6 +219,7 @@ pub fn cockpit_file(name: &str, built_in: &'static [u8]) -> &'static [u8] {
 pub use gpu::{CheckedBufferInit, Gpu, can_allocate, out_of_memory_events};
 pub use gpu_particles::{ParticleBurst, ParticleKind, ParticleSettings, ParticleStats};
 pub use heat::HeatSource;
+pub use land_beyond::LandBeyond;
 pub use lights::{MAX_LIGHTS, PointLight};
 pub use model::{DrawInstance, ModelId, ModelRenderer, TextureLibrary};
 pub use beams::{BeamInstance, BeamRenderer};
@@ -296,6 +298,9 @@ struct FrameUniform {
     liquid: [f32; 4],
     world_grade: [[f32; 4]; 3],
     drift: [f32; 4],
+    /// The map's own hue for the backdrop (see `map_hue` in sky.rs): rgb = its hue at unit
+    /// luminance, w = how strongly it shows (SkySettings::map_tint)
+    map_hue: [f32; 4],
 }
 
 /// What the ground shows over its art (a player's map view).
@@ -1407,13 +1412,24 @@ impl Renderer {
             return;
         };
         let size = t.field.size_px();
-        // (In space nothing lies beyond the map, nor in a battle: the sky pass draws its sea of
-        // clouds there.)
-        let reach = if self.world_sky.space > 0.0 || self.lighting.sky.beyond == Beyond::Clouds { 0.0 } else { self.lighting.sky.horizon_extent.clamp(0.0, 1.0e6) };
+        let reach = self.land_reach();
         if self.skirt.as_ref().is_some_and(|s| s.map_size == size && s.reach == reach) {
             return;
         }
         self.skirt = (reach > 0.0).then(|| SkirtMesh::new(&self.gpu.device, size, reach));
+    }
+
+    /// How far the land and sea are carried on beyond the map's edges (world units): not at all in
+    /// space, nor in a battle, where the sky pass draws its sea of clouds.
+    fn land_reach(&self) -> f32 {
+        if self.world_sky.space > 0.0 || self.lighting.sky.beyond == Beyond::Clouds { 0.0 } else { self.lighting.sky.horizon_extent.clamp(0.0, 1.0e6) }
+    }
+
+    /// The land carried on beyond the map's edges where `camera` sees it (the films), none where
+    /// nothing lies there: what falls over the map falls on that land too.
+    pub fn land_beyond(&self, camera: &Camera) -> Option<LandBeyond<'_>> {
+        let terrain = self.terrain.as_ref()?;
+        (self.sky_visible(camera) && self.land_reach() > 0.0).then(|| terrain.land_beyond())
     }
 
     /// Whether this frame draws the sky and the ground beyond the map.
@@ -1909,10 +1925,10 @@ impl Renderer {
         // classic view keeps the plain fog colour and never reads the sky fields.
         let sky_on = self.sky_visible(camera);
         let s = &l.sky;
+        let atmosphere = self.ground_average().map(|average| MapAtmosphere { average, fluid: self.fluid() });
         let (fog_color, zenith) = if let Some(d) = &self.frame_daylight {
             (d.horizon * haze_dim, if sky_on { d.zenith * haze_dim } else { Vec3::ZERO })
         } else if sky_on {
-            let atmosphere = self.ground_average().map(|average| MapAtmosphere { average, fluid: self.fluid() });
             let (fog, zenith) = sky::sky_colors(s, l.fog_color, l.ambient, atmosphere, &self.world_sky);
             (fog * haze_dim, zenith * haze_dim)
         } else {
@@ -1924,7 +1940,9 @@ impl Renderer {
         // (And the light they let through is a little cooler: the land under them is not the
         // sunlit land, darkened, but it keeps its own colour.)
         let cool = Vec3::ONE.lerp(Vec3::new(0.95, 0.985, 1.04), overcast);
-        FrameSky { fog_color: rainy(fog_color), zenith: rainy(zenith), sun_dim, cool }
+        // (The backdrop's pool of the map's own colour: the map's hue whatever the sky does.)
+        let map_hue = atmosphere.map_or(Vec3::ONE, |atm| sky::map_hue(&atm));
+        FrameSky { fog_color: rainy(fog_color), zenith: rainy(zenith), sun_dim, cool, map_hue }
     }
 
     /// The cockpit's depth for the picture as it now is, made before the frame is put together (in
@@ -1992,7 +2010,7 @@ impl Renderer {
         let view_proj = camera.view_proj();
         let sky_on = self.sky_visible(camera);
         let s = &l.sky;
-        let FrameSky { fog_color, zenith, cool, .. } = self.frame_sky(camera);
+        let FrameSky { fog_color, zenith, cool, map_hue, .. } = self.frame_sky(camera);
         let reach = if self.skirt.is_some() { s.horizon_extent } else { 0.0 };
         let painted = self.water.as_ref().and_then(|w| w.painted);
         let beyond_sea = painted.map_or([0.0; 4], |p| [p.sea[0], p.sea[1], p.sea[2], 1.0]);
@@ -2108,10 +2126,11 @@ impl Renderer {
                 if acid { 1.0 } else { 0.0 },
                 if sky_on && self.world_sky.space > 0.0 { 1.0 } else { 0.0 },
                 if sky_on && self.world_sky.space <= 0.0 && self.lighting.sky.beyond == Beyond::Clouds { 1.0 } else { 0.0 },
-                0.0,
+                if self.land_beyond(camera).is_some() { 1.0 } else { 0.0 },
             ],
             world_grade: self.world_grade,
             drift: [self.wind_drift.x, self.wind_drift.y, 0.0, 0.0],
+            map_hue: [map_hue.x, map_hue.y, map_hue.z, s.map_tint.clamp(0.0, 1.0)],
         };
         self.gpu.queue.write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&u));
         if fx.reflections {
@@ -3564,4 +3583,6 @@ struct FrameSky {
     /// How much of the sun's and the sky's light the rain clouds let through, and its tint.
     sun_dim: f32,
     cool: Vec3,
+    /// The map's own hue for the backdrop under it (`sky::map_hue`; white when unknown).
+    map_hue: Vec3,
 }
