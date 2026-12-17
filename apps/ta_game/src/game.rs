@@ -505,12 +505,17 @@ pub struct Game {
     /// The camera follows this unit (T) until the view is scrolled.
     pub follow: Option<UnitId>,
     /// The player put the view where it is (scrolled it, zoomed, looked on the minimap, recalled a
-    /// bookmark): it stays there, anywhere on the map, until zooming out (`app::draw_in`) or a move
-    /// of the game's own (a jump, a unit followed: `app::hold_view`) draws it in over the map.
+    /// bookmark): it stays there, anywhere on the map, until zooming out draws it in over the map
+    /// (`app::draw_in`, `app::zoom_out_share`) or a move of the game's own (a jump, a unit followed:
+    /// `app::hold_view`) does.
     pub view_placed: bool,
     /// How far the view still has to glide in over the map since the player last zoomed it out
     /// (world units, x and z).
     pub view_glide: Vec2,
+    /// The zoom at which the player began zooming out: how far the view has been drawn in over the
+    /// map eases from none there to all of it at the farthest zoom (`app::zoom_out_share`). Cleared
+    /// when the player zooms in, pans or looks elsewhere, and when the game moves the view.
+    pub zoom_out_from: Option<f32>,
     /// Units upgraded in place lately (the unit, the one it became), newest last: a staged
     /// scene's labels follow them.
     pub replaced: Vec<(UnitId, UnitId)>,
@@ -1053,6 +1058,7 @@ impl Game {
             follow: None,
             view_placed: false,
             view_glide: Vec2::ZERO,
+            zoom_out_from: None,
             replaced: Vec::new(),
             pings: Vec::new(),
             signal_wheel: None,
@@ -1224,7 +1230,7 @@ impl Game {
 
     /// The player put the view where it is: it stays there, and a glide of it under way ends.
     pub fn place_view(&mut self) {
-        (self.view_placed, self.view_glide) = (true, Vec2::ZERO);
+        (self.view_placed, self.view_glide, self.zoom_out_from) = (true, Vec2::ZERO, None);
     }
 
     /// Whose eyes the view uses: the local player's, or a spectator's choice (`view_as`; none:

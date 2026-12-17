@@ -937,13 +937,15 @@ GOG/Steam install ──ta_vfs──► bytes ──ta_formats──► parsed f
   on the largest maps 0.08 pixels a unit on a window 1,080 high, scaled with the window's height,
   so every screen takes in as much). Where the player puts the view (`Game::place_view`: scrolled, looked
   at on the minimap, zoomed in on, a bookmark) it stays, the edges and corners included. Zooming
-  out draws it in over the map evenly, a notch of the wheel like the next whatever the map's size
-  (`draw_in`): how far the battle's picture reaches over the ground from the focus (`Reach`: the
-  perspective, the interface's bars and the yaw counted, the pitch as TA's where it is lower)
-  says when an edge of the map comes into view, and from then on that edge stays where it is on
-  the screen; dark beyond it that was in view already goes in step with the way left to the
-  farthest zoom, and that part is glided (`Game::view_glide`, `glide_on`). So all the way out
-  the whole map is in the middle of the picture, and fills it rather than the dark beyond it.
+  out draws it in over the map by degrees (`draw_in`): how far the battle's picture reaches over
+  the ground from the focus (`Reach`: the perspective, the interface's bars and the yaw counted,
+  the pitch as TA's where it is lower) says where the focus must go at the farthest zoom so nothing
+  beyond the map is in the picture, and `zoom_out_share` says how much of that shift applies at
+  the current zoom — nothing at the zoom zooming out began (`Game::zoom_out_from`), all of it at
+  the farthest, eased between — so the ground being looked at stays put through the first notches
+  and comes toward the middle as the whole map comes into view; the rest is glided
+  (`Game::view_glide`, `glide_on`). So all the way out the whole map is in the middle of the
+  picture, and fills it rather than the dark beyond it.
   The game's own moves (a jump to a unit or an alert, a unit followed, the action camera, the
   result's glide) keep to `view_bounds`: anywhere on the map while the picture takes in less than
   half of it, its middle once it takes in all of it, evenly between (`hold_view`, which eases
