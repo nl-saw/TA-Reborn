@@ -649,7 +649,7 @@ mod tests {
     /// the exit code.
     #[test]
     fn the_report_reads_for_a_mods_maker() {
-        let options = Options { map: "Mossvale".into(), minutes: 12, sides: Vec::new(), difficulty: ta_ai::Difficulty::Normal, seed: 7, starts: Vec::new(), persona: Vec::new(), json: false, details: false };
+        let options = Options { map: "Mossvale".into(), minutes: 12, sides: Vec::new(), players: 2, difficulty: ta_ai::Difficulty::Normal, seed: 7, starts: Vec::new(), persona: Vec::new(), json: false, details: false };
         let mut played = report(12, [1, 0]);
         played.players[0].built.insert("SPRINTER".into(), 4);
         played.players[0].offered = vec!["SPRINTER".into()];
