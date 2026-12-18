@@ -519,13 +519,12 @@ pub struct Game {
     pub pings: Vec<crate::signals::Ping>,
     pub signal_wheel: Option<crate::signals::Wheel>,
     /// The radial menu of a unit while one is open (see `radial.rs`), whether the setting has it
-    /// on and how the right button opens it, when the right button went down (held on a unit of
-    /// ours, it opens the menu) and where the middle one did (a click on one opens it too).
+    /// on and how the right button opens it, and when the right button went down (held on a unit
+    /// of ours, it opens the menu).
     pub radial: Option<crate::radial::Radial>,
     pub radial_enabled: bool,
     pub radial_opens: ta_config::RadialOpens,
     right_held_since: Option<std::time::Instant>,
-    middle_press: Option<Vec2>,
     /// Orders just given, acknowledged where they go (see [`OrderMark`]).
     pub order_marks: Vec<OrderMark>,
     /// The group moves given lately: the point clicked and the units sent there, each to its
@@ -990,6 +989,23 @@ impl Game {
         }
         // (A scenario's enemies nobody plays have no computer player: their units follow
         // their orders.)
+        let wants_profile = setup.players.iter().any(|slot| matches!(slot.controller, Controller::Ai(_, persona, _) if persona.is_ta42ai()));
+        let profile_name = schema.ai_profile.trim().to_ascii_lowercase();
+        let profile = if wants_profile && !profile_name.is_empty() {
+            match vfs.read_opt(&format!("ai/{profile_name}.txt")).map(String::from_utf8) {
+                Some(Ok(text)) => Some(ta_data::ai_profile::AiProfile::parse(&text)),
+                _ => {
+                    log::warn!("AI profile '{}' not readable (ai/{profile_name}.txt): TA42AI keeps its built-in limits", schema.ai_profile);
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        let profile_units = ta_data::ai_profile::ProfileUnits {
+            names: sim.types.types.iter().map(|t| t.def.name.as_str()).collect(),
+            categories: sim.types.types.iter().map(|t| t.def.category.as_str()).collect(),
+        };
         let ais = setup
             .players
             .iter()
@@ -1000,6 +1016,13 @@ impl Game {
                 // machine, and again when the game is loaded.)
                 Controller::Ai(d, persona, _) => {
                     let mut ai = ta_ai::SkirmishAi::with_persona(i as u8, &sim, d, persona);
+                    if let Some(profile) = &profile && ai.persona.is_ta42ai() {
+                        ai.apply_profile_limits(&profile.tables(d.ai_profile_difficulty(), &profile_units));
+                    }
+                    // (A sea-centric map: the navy is the war there.)
+                    if ta_data::ai_profile::is_sea(&profile_name) {
+                        ai.set_navy_map(true);
+                    }
                     // (A Conquest battle's enemies hear of our aircraft a little before they come.)
                     if let Some((_, tick)) = aircraft_warning.filter(|&(me, _)| sim.is_enemy(i as u8, me)) {
                         ai.expect_aircraft(tick);
@@ -1060,7 +1083,6 @@ impl Game {
             radial_enabled: true,
             radial_opens: ta_config::RadialOpens::default(),
             right_held_since: None,
-            middle_press: None,
             order_marks: Vec::new(),
             move_groups: Vec::new(),
             last_order: None,
@@ -1668,7 +1690,54 @@ impl Game {
     /// and AI orders otherwise. The complete stream is recorded for replays and saves.
     fn tick_orders(&mut self, live: Vec<Command>) -> Vec<Command> {
         let tick = self.sim.tick + 1;
-        let ai_orders = self.ais.iter_mut().flat_map(|ai| ai.think(&self.sim));
+        let mut ai_orders: Vec<(u8, Vec<Command>)> = Vec::new();
+        // The base AI keeps its original sequential, staggered schedule.
+        {
+            let sim = &self.sim;
+            for ai in &mut self.ais {
+                if !ai.is_ta42ai() {
+                    let commands = ai.think(sim);
+                    if !commands.is_empty() {
+                        ai_orders.push((ai.player, commands));
+                    }
+                }
+            }
+        }
+        // TA42AI think together every THINK_TICKS, each in its own scoped thread. The results
+        // are put back in player order so the command stream stays deterministic.
+        if self.sim.tick.is_multiple_of(ta_ai::THINK_TICKS) {
+            let sim = &self.sim;
+            let ais = &mut self.ais;
+            let threaded = std::env::var("TA42AI_THREADS").map_or(true, |v| v != "0");
+            if threaded {
+                std::thread::scope(|scope| {
+                    let mut handles = Vec::new();
+                    for ai in ais.iter_mut() {
+                        if ai.is_ta42ai() {
+                            let player = ai.player;
+                            handles.push((player, scope.spawn(|| ai.think_now(sim))));
+                        }
+                    }
+                    for (player, handle) in handles {
+                        let commands = handle.join().expect("TA42AI think thread");
+                        if !commands.is_empty() {
+                            ai_orders.push((player, commands));
+                        }
+                    }
+                });
+            } else {
+                for ai in ais.iter_mut() {
+                    if ai.is_ta42ai() {
+                        let commands = ai.think_now(sim);
+                        if !commands.is_empty() {
+                            ai_orders.push((ai.player, commands));
+                        }
+                    }
+                }
+            }
+        }
+        ai_orders.sort_by_key(|(player, _)| *player);
+        let ai_orders = ai_orders.into_iter().flat_map(|(_, commands)| commands);
         let commands = commands_for_tick(self.playback.as_mut(), tick, live, ai_orders);
         self.hear_answers();
         if self.record.append(tick, &commands) {
@@ -1916,7 +1985,7 @@ impl Game {
                     self.attacked(at, now, Some(*player));
                     if attack_is_news(&mut self.last_ally_notice, at, now) {
                         let who = self.player_label(*player);
-                        let key = self.keys.text("last_alert");
+                        let key = self.keys.text_or("last_alert", "Backspace");
                         post_to(&mut self.messages, &mut self.event_history, self.sim.tick, ta_ui::i18n::tf("{player} is under attack ({key} to look)", &[("player", &who), ("key", &key)]), 3.0, Tone::Note, Some(Link::Place(at)));
                     }
                 }
@@ -1982,7 +2051,7 @@ impl Game {
                     && self.sim.allied(*owner, self.local_player)
                 {
                     let at = Vec3::from_array(pos.to_f32());
-                    let key = self.keys.text("last_alert");
+                    let key = self.keys.text_or("last_alert", "Backspace");
                     let words = if *units == 1 {
                         ta_ui::i18n::tf("Reinforcements: a unit has arrived ({key} to look)", &[("key", &key)])
                     } else {
@@ -1999,7 +2068,7 @@ impl Game {
                 {
                     let n = self.sim.mission.as_ref().map_or(0, |m| m.waves_sent);
                     let at = Vec3::from_array(pos.to_f32());
-                    post_to(&mut self.messages, &mut self.event_history, self.sim.tick, ta_ui::i18n::tf("Wave {n}: {units} enemy units incoming ({key} to look)", &[("n", &n), ("units", units), ("key", &self.keys.text("last_alert"))]), 5.0, Tone::Note, Some(Link::Place(at)));
+                    post_to(&mut self.messages, &mut self.event_history, self.sim.tick, ta_ui::i18n::tf("Wave {n}: {units} enemy units incoming ({key} to look)", &[("n", &n), ("units", units), ("key", &self.keys.text_or("last_alert", "Backspace"))]), 5.0, Tone::Note, Some(Link::Place(at)));
                     self.attacked(at, now, None);
                     self.push_alert(at, now);
                 }
@@ -2281,7 +2350,6 @@ impl Game {
         self.drag_start = None;
         self.right_press = None;
         self.right_held_since = None;
-        self.middle_press = None;
         self.radial = None;
         self.formation = None;
         self.drag_rect = None;
@@ -2465,27 +2533,11 @@ impl Game {
             self.self_destruct_selection();
         }
         // Control groups.
-        const DIGITS: [KeyCode; 10] = [
-            KeyCode::Digit0,
-            KeyCode::Digit1,
-            KeyCode::Digit2,
-            KeyCode::Digit3,
-            KeyCode::Digit4,
-            KeyCode::Digit5,
-            KeyCode::Digit6,
-            KeyCode::Digit7,
-            KeyCode::Digit8,
-            KeyCode::Digit9,
-        ];
-        for (g, key) in DIGITS.iter().enumerate() {
-            if !input.pressed(*key) {
-                continue;
-            }
-            let modifiers = input.key_pressed_modifiers(*key);
-            if modifiers.control_key() {
+        for (g, (select, make)) in crate::keys::GROUPS.into_iter().enumerate() {
+            if self.keys.key_pressed(input, make) {
                 self.assign_group(g);
-            } else {
-                self.recall_group(g, modifiers.shift_key() || self.demo_shift, false);
+            } else if self.keys.key_pressed(input, select) {
+                self.recall_group(g, self.keys.shifted(input, select) || self.demo_shift, false);
             }
         }
         if self.keys.pressed(input, "idle_builder") {
@@ -2538,12 +2590,12 @@ impl Game {
         }
         // Upgrade in place (with Shift: the step after those queued).
         if self.keys.pressed(input, "upgrade") && !self.selection.is_empty() && !self.spectator {
-            self.upgrade_selection(input.modifiers.shift_key() || self.demo_shift);
+            self.upgrade_selection(self.keys.shifted(input, "upgrade") || self.demo_shift);
         }
         // Enter: chat to everyone (Shift+Enter: to our allies); a + line is one of TA's
         // commands or a cheat code.
         if self.keys.pressed(input, "chat") {
-            self.open_chat(input.modifiers.shift_key());
+            self.open_chat(self.keys.shifted(input, "chat"));
         }
         if self.keys.pressed(input, "cheats") && !self.spectator {
             if self.cheats_available() {
@@ -2586,7 +2638,7 @@ impl Game {
             self.selection = self.sim.units().filter(|u| u.owner == self.local_player && u.is_complete() && u.carried_by.is_none() && types.contains(&u.type_id)).map(|u| u.id).collect();
         }
         // Ctrl+S: everything of ours on the screen (Ctrl+Shift+S is the quick save).
-        if self.keys.pressed(input, "select_on_screen") && !self.keys.pressed(input, "quick_save") && !self.spectator {
+        if self.keys.pressed(input, "select_on_screen") && !self.spectator {
             let alpha = self.alpha();
             let vp = camera.viewport;
             self.selection = self
@@ -2607,7 +2659,7 @@ impl Game {
         if !self.spectator {
             for (action, category) in SELECT_CATEGORIES {
                 if self.keys.pressed(input, action) {
-                    self.select_category(category, shift);
+                    self.select_category(category, self.keys.shifted(input, action) || self.demo_shift);
                 }
             }
             for (i, key) in LETTERS.iter().enumerate() {
@@ -2634,8 +2686,6 @@ impl Game {
             self.drag_rect = None;
             self.area = None;
             self.area_start = None;
-            // (A middle click is the battlefield's only if it is let go there too.)
-            self.middle_press = None;
             return;
         }
         // A box being dragged keeps to the battlefield.
@@ -2655,10 +2705,11 @@ impl Game {
             });
 
         // Ctrl with the order button: a drag draws a formation (the selection spreads out along
-        // the line); a click attacks whatever is there, ours included, or the ground (TA's force
-        // fire).
+        // the line; not where the player has the view turned or moved by it); a click attacks
+        // whatever is there, ours included, or the ground (TA's force fire).
         if input.button_pressed(order_button)
             && input.button_pressed_modifiers(order_button).control_key()
+            && !self.keys.view_drags_with_ctrl_and(order_button)
             && !self.selection.is_empty()
             && self.placement.is_none()
             && (!left_orders || self.command_mode.is_none())
@@ -2880,15 +2931,10 @@ impl Game {
             self.drag_start = None;
         }
 
-        // Middle button: a click (let go where it went down) on one of our units opens its radial
-        // menu, whichever way the right button opens it; nothing else answers a middle click (a
-        // middle-drag pans the view). Not over an order waiting for its click, a building being
-        // placed or a formation being drawn.
-        if input.button_pressed(MouseButtonId::Middle) {
-            self.middle_press = Some(mouse);
-        }
-        if input.button_released(MouseButtonId::Middle)
-            && self.middle_press.take().is_some_and(|p| (p - mouse).length() < DRAG_THRESHOLD)
+        // Its own key (a click of the middle button, whose drag moves the view) on one of our units
+        // opens its radial menu, whichever way the right button opens it. Not over an order waiting
+        // for its click, a building being placed or a formation being drawn.
+        if self.keys.key_pressed(input, "radial_menu")
             && self.formation.is_none()
             && self.placement.is_none()
             && self.command_mode.is_none()
@@ -2903,9 +2949,10 @@ impl Game {
         // units, where the click would not give an order, it opens the unit's radial menu
         // (`radial.rs`: nothing selected, or the unit in the selection, or always with left-button
         // orders; never when the setting keeps the menu to a hold); so does holding the button
-        // there, the pointer still, in every case. A right-drag orbits the camera instead
-        // (`Input::right_dragged`: once it has gone further than a click's few pixels, so a click
-        // giving an order never turns the view), and a drag is never a click.
+        // there, the pointer still, in every case. A right-drag turns the view instead
+        // (`Input::dragged`: once it has gone further than a click's few pixels, so a click giving
+        // an order never turns it), and is never a click; where the player has the view turned by
+        // something else, the button gives its order wherever it is let go of.
         if input.button_pressed(MouseButtonId::Right) {
             self.right_press = Some(mouse);
             self.right_held_since = Some(std::time::Instant::now());
@@ -2923,14 +2970,15 @@ impl Game {
             self.right_held_since = None;
             return;
         }
+        let drags = self.keys.view_drags_with(MouseButtonId::Right, input.down_modifiers(MouseButtonId::Right));
         let right_click = input.button_released(MouseButtonId::Right)
-            && self.right_press.take().is_some_and(|p| (p - mouse).length() < DRAG_THRESHOLD)
-            && !input.right_dragged();
+            && self.right_press.take().is_some_and(|p| !drags || (p - mouse).length() < DRAG_THRESHOLD && !input.dragged(MouseButtonId::Right));
         if input.button_released(MouseButtonId::Right) {
             self.right_held_since = None;
         }
         if right_click {
-            let shift = input.button_released_modifiers(MouseButtonId::Right).shift_key() || self.demo_shift;
+            let released = input.button_released_modifiers(MouseButtonId::Right);
+            let shift = released.shift_key() || self.demo_shift;
             if self.placement.is_some() {
                 self.placement = None;
                 // (Shift: the placing ends and the order goes on the end of the queue as well, as
@@ -2939,6 +2987,9 @@ impl Game {
                 if shift && !left_orders {
                     self.context_order(true);
                 }
+            } else if !left_orders && released.control_key() && !self.spectator && self.command_mode.is_none() && self.selection_armed() {
+                // (Ctrl with it, where a drag of the two is the view's and draws no formation.)
+                self.force_fire_at_cursor(shift);
             } else if let Some(id) = self.radial_for_click() {
                 self.open_radial(id, mouse, false);
             } else if !left_orders {
@@ -3440,8 +3491,8 @@ impl Game {
             self.set_pace(Some(paused), None);
             changed = Some(PaceChange::Paused(paused));
         }
-        let faster = self.keys.pressed(input, "faster") || input.pressed(KeyCode::NumpadAdd);
-        let slower = self.keys.pressed(input, "slower") || input.pressed(KeyCode::NumpadSubtract);
+        let faster = self.keys.pressed(input, "faster");
+        let slower = self.keys.pressed(input, "slower");
         if faster || slower {
             let speed = step_speed(self.speed, faster);
             self.set_pace(None, Some(speed));
@@ -3496,7 +3547,7 @@ impl Game {
     pub fn units_attacked(&mut self, at: Vec3, unit: UnitId, now: f32) {
         self.push_alert(at, now);
         self.attacked(at, now, None);
-        let key = self.keys.text("last_alert");
+        let key = self.keys.text_or("last_alert", "Backspace");
         let commander = self.sim.unit(unit).is_some_and(|u| self.sim.unit_type(u).def.is_commander);
         if commander {
             post_to(&mut self.messages, &mut self.event_history, self.sim.tick, ta_ui::i18n::tf("YOUR COMMANDER IS UNDER ATTACK ({key} to look)", &[("key", &key)]), 6.0, Tone::Trouble, Some(Link::Unit(unit)));
@@ -3586,8 +3637,9 @@ impl Game {
         self.post_chat(crate::chat::ChatLine::said(from, ta_ui::i18n::t("Signal me with Alt+drag on the map: I act on attack, defend, metal and energy.").to_string(), Some(a)));
     }
 
-    /// What our computer allies answered: a chat line from each, to the one who asked (all of
-    /// them, to someone watching).
+    /// What our computer allies answered: in a networked game the host broadcasts each answer
+    /// as team chat from the AI (clients take their copy from the host); in single-player the
+    /// allied answers are shown locally.
     fn hear_answers(&mut self) {
         self.greet_allies();
         if self.playback.is_some() {
@@ -3597,11 +3649,32 @@ impl Game {
             return;
         }
         let mut lines = Vec::new();
-        for ai in &mut self.ais {
-            for answer in ai.take_answers() {
-                if self.spectator || crate::signals::answer_to(answer) == self.local_player {
-                    lines.push((ai.player, crate::signals::answer_text(answer)));
+        let networked = self.net.is_some();
+        let host = self.net.as_ref().is_some_and(|n| n.is_host());
+        let answers: Vec<(u8, ta_ai::Answer)> = self
+            .ais
+            .iter_mut()
+            .flat_map(|ai| {
+                let player = ai.player;
+                ai.take_answers().into_iter().map(move |answer| (player, answer))
+            })
+            .collect();
+        for (player, answer) in answers {
+            let text = crate::signals::answer_text(answer);
+            if networked {
+                // Team chat, from the computer ally: the host owns the AI and broadcasts
+                // it to that side's players and spectators. Clients take their copy from
+                // the host, not from their own deterministic AI.
+                if host {
+                    let from = self.player_label(player);
+                    if let Some(net) = self.net.as_mut() {
+                        net.send_team_chat_as(player, &from, &text);
+                    }
                 }
+                continue;
+            }
+            if self.spectator || self.sim.allied(player, self.local_player) {
+                lines.push((player, text));
             }
         }
         for (player, text) in lines {
